@@ -20,6 +20,9 @@ class AuthEventsHandler:
         "pc": "position_close",
         "te": "trade_execution",
         "tu": "trade_execution_update",
+        # The account's own funding trades (lending fills).
+        "fte": "funding_trade_execution",
+        "ftu": "funding_trade_execution_update",
         "fos": "funding_offer_snapshot",
         "fon": "funding_offer_new",
         "fou": "funding_offer_update",
@@ -43,6 +46,7 @@ class AuthEventsHandler:
         ("os", "on", "ou", "oc"): serializers.Order,
         ("ps", "pn", "pu", "pc"): serializers.Position,
         ("te", "tu"): serializers.Trade,
+        ("fte", "ftu"): serializers.FundingTrade,
         ("fos", "fon", "fou", "foc"): serializers.FundingOffer,
         ("fcs", "fcn", "fcu", "fcc"): serializers.FundingCredit,
         ("fls", "fln", "flu", "flc"): serializers.FundingLoan,

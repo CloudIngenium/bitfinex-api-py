@@ -952,3 +952,54 @@ class TestAuthEventsHandlerAbbreviations:
             assert abbrev in serializer_abbrevs, (
                 f"Abbreviation '{abbrev}' has no serializer mapping"
             )
+
+
+class TestAuthFundingTradeEvents:
+    """fte / ftu: the account's own funding trades (lending fills).
+
+    Bitfinex sends them on the auth channel
+    (https://docs.bitfinex.com/reference/ws-auth-funding-trades) as
+    [ID, CURRENCY, MTS_CREATE, OFFER_ID, AMOUNT, RATE, PERIOD, MAKER];
+    before this they had no serializer and were dropped without a sign.
+    """
+
+    FTE = [636854, "fUSD", 1575282446000, 41238905, -1000, 0.002, 7, None]
+
+    def setup_method(self):
+        self.ee = MagicMock()
+        self.handler = AuthEventsHandler(event_emitter=self.ee)
+
+    def test_funding_trade_execution(self):
+        self.handler.handle("fte", list(self.FTE))
+
+        args = self.ee.emit.call_args
+        assert args[0][0] == "funding_trade_execution"
+        trade = args[0][1]
+        assert isinstance(trade, dataclasses.FundingTrade)
+        assert trade.id == 636854
+        assert trade.currency == "fUSD"
+        assert trade.offer_id == 41238905
+        assert trade.amount == -1000
+        assert trade.rate == 0.002
+        assert trade.period == 7
+
+    def test_funding_trade_execution_update(self):
+        self.handler.handle("ftu", list(self.FTE))
+
+        args = self.ee.emit.call_args
+        assert args[0][0] == "funding_trade_execution_update"
+        assert isinstance(args[0][1], dataclasses.FundingTrade)
+
+    def test_payload_without_the_maker_field_still_parses(self):
+        self.handler.handle("fte", self.FTE[:7])
+
+        args = self.ee.emit.call_args
+        assert isinstance(args[0][1], dataclasses.FundingTrade)
+
+    def test_the_events_can_be_subscribed_to(self):
+        from bfxapi.websocket._event_emitter.bfx_event_emitter import (
+            BfxEventEmitter,
+        )
+
+        assert "funding_trade_execution" in BfxEventEmitter._EVENTS
+        assert "funding_trade_execution_update" in BfxEventEmitter._EVENTS

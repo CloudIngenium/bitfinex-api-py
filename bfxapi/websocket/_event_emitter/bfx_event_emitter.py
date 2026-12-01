@@ -69,6 +69,8 @@ _COMMON = [
     "funding_loan_close",
     "trade_execution",
     "trade_execution_update",
+    "funding_trade_execution",
+    "funding_trade_execution_update",
     "wallet_update",
     "base_margin_info",
     "symbol_margin_info",
