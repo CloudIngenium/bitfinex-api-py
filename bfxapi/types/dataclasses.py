@@ -705,4 +705,45 @@ class Alert(_Type):
     countdown: int
 
 
+@dataclass
+class UserSetting(_Type):
+    """One custom user setting (``auth/r/settings``)."""
+
+    #: Matches ``/^api:[A-Za-z0-9_-]*$/``.
+    key: str
+    #: Whatever was stored under ``key``, passed through untouched.
+    value: Any
+
+
+@dataclass
+class DepositAddressEntry(_Type):
+    """One entry of ``auth/r/deposit/address/all``."""
+
+    #: The address, or the tag/memo/payment ID for currencies that use one.
+    address: str
+    #: e.g. ``"exchange"``, ``"margin"``, ``"funding"``.
+    wallet_type: str
+
+
+@dataclass
+class OtcOrder(_Type):
+    """One historic OTC order (``auth/r/orders/otc/{symbol}/hist``)."""
+
+    id: int
+    symbol: str
+    mts_create: int
+    mts_update: int
+    #: 1 when the user initiated the order, 0 when the counter party did.
+    initiator: int
+    initiator_nickname: str
+    counter_party_nickname: str
+    #: Positive means buy, negative means sell.
+    amount: float
+    price: float
+    #: PENDING, CANCELED, REJECTED or COMPLETED.
+    status: str
+    #: Millisecond timestamp of automatic cancellation; None when absent.
+    tif: int | None
+
+
 # endregion

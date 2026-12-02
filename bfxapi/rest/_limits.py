@@ -72,6 +72,8 @@ LIMIT_MAXIMA: Final[dict[str, LimitCap]] = {
     "get_funding_credits_history": _cap(500, "rest-auth-funding-credits-hist"),
     "get_funding_trades_history": _cap(10000, "rest-auth-funding-trades-hist"),
     "get_movements": _cap(1000, "rest-auth-movements"),
+    "get_login_history": _cap(250, "rest-auth-logins-hist"),
+    "get_otc_orders_history": _cap(500, "otc-orders-history"),
 }
 
 _warned: set[str] = set()

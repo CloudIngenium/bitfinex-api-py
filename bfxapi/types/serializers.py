@@ -62,6 +62,9 @@ __serializers__ = [
     "KeyPermission",
     "AuditHistory",
     "Alert",
+    "UserSetting",
+    "DepositAddressEntry",
+    "OtcOrder",
 ]
 
 # region Serializer definitions for types of public use
@@ -992,6 +995,42 @@ Alert = generate_labeler_serializer(
     name="Alert",
     klass=dataclasses.Alert,
     labels=["info", "type", "pair", "price", "countdown"],
+)
+
+UserSetting = generate_labeler_serializer(
+    name="UserSetting",
+    klass=dataclasses.UserSetting,
+    labels=["key", "value"],
+)
+
+DepositAddressEntry = generate_labeler_serializer(
+    name="DepositAddressEntry",
+    klass=dataclasses.DepositAddressEntry,
+    labels=["address", "wallet_type"],
+)
+
+# The documented example stops at STATUS; TIF ([13]) is in the field table
+# only, so a 13-slot row is valid and yields tif=None.
+OtcOrder = generate_labeler_serializer(
+    name="OtcOrder",
+    klass=dataclasses.OtcOrder,
+    labels=[
+        "id",
+        "symbol",
+        "mts_create",
+        "mts_update",
+        "_PLACEHOLDER",
+        "initiator",
+        "initiator_nickname",
+        "counter_party_nickname",
+        "_PLACEHOLDER",
+        "amount",
+        "price",
+        "_PLACEHOLDER",
+        "status",
+        "tif",
+    ],
+    optional_tail=1,
 )
 
 # endregion

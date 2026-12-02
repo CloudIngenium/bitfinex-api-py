@@ -1,5 +1,5 @@
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, cast, get_args
 
 from bfxapi.rest._interface import Interface
 from bfxapi.rest._limits import clamp_limit
@@ -11,6 +11,7 @@ from bfxapi.types import (
     BalanceAvailable,
     BaseMarginInfo,
     DepositAddress,
+    DepositAddressEntry,
     DerivativePositionCollateral,
     DerivativePositionCollateralLimits,
     FundingAutoRenew,
@@ -28,6 +29,7 @@ from bfxapi.types import (
     Notification,
     Order,
     OrderTrade,
+    OtcOrder,
     Position,
     PositionAudit,
     PositionClaim,
@@ -39,6 +41,7 @@ from bfxapi.types import (
     Trade,
     Transfer,
     UserInfo,
+    UserSetting,
     Wallet,
     Withdrawal,
     serializers,
@@ -54,6 +57,27 @@ def _slot(data: Any, *path: int) -> Any:
             return None
         data = data[index]
     return data
+
+
+OrderMultiOp = Literal["on", "oc", "oc_multi", "ou"]
+
+_ORDER_MULTI_OPS: frozenset[str] = frozenset(get_args(OrderMultiOp))
+
+# "Max 75 operations per request" (rest-auth-order-multi).
+_ORDER_MULTI_MAX_OPS = 75
+
+
+def _orders(data: Any) -> list[Order]:
+    """The orders of one order multi-op notification, always as a list.
+
+    An ``on``/``oc_multi`` reply carries a list of order arrays, an ``oc``
+    reply may carry one bare order array, and a failed op carries none.
+    """
+    if not isinstance(data, list) or len(data) == 0:
+        return []
+    if all(isinstance(row, list) for row in data):
+        return [serializers.Order.parse(*row) for row in data]
+    return [serializers.Order.parse(*data)]
 
 
 def _money(value: Any) -> Any:
@@ -86,10 +110,21 @@ class RestAuthEndpoints(Interface):
     def get_user_info(self) -> UserInfo:
         return serializers.UserInfo.parse(*self._m.post("auth/r/info/user"))
 
-    def get_login_history(self) -> list[LoginHistory]:
+    def get_login_history(
+        self,
+        *,
+        start: str | None = None,
+        end: str | None = None,
+        limit: int | None = None,
+    ) -> list[LoginHistory]:
+        """Past logins; ``limit`` max 250."""
+        limit = clamp_limit("get_login_history", limit)
         return [
             serializers.LoginHistory.parse(*sub_data)
-            for sub_data in self._m.post("auth/r/logins/hist")
+            for sub_data in self._m.post(
+                "auth/r/logins/hist",
+                body={"start": start, "end": end, "limit": limit},
+            )
         ]
 
     def get_account_summary(self) -> AccountSummary:
@@ -147,11 +182,67 @@ class RestAuthEndpoints(Interface):
         ]
 
     def get_alerts(self) -> list[Alert]:
-        """Active price alerts. Read only: alerts are not set or deleted."""
+        """Active price alerts (see ``set_alert`` and ``delete_alert``)."""
         return [
             serializers.Alert.parse(*sub_data)
             for sub_data in self._m.post("auth/r/alerts")
         ]
+
+    def set_alert(
+        self,
+        type: str,
+        symbol: str,
+        price: str | float | Decimal,
+        *,
+        count: int | None = None,
+    ) -> Alert:
+        """Set a price alert. ``type`` is ``"price"``; ``count`` is how many
+        times the alert may fire (Bitfinex's default is 100)."""
+        body = {"type": type, "symbol": symbol, "price": price, "count": count}
+
+        return serializers.Alert.parse(
+            *self._m.post("auth/w/alert/set", body=body)
+        )
+
+    def delete_alert(self, symbol: str, price: str | float | Decimal) -> bool:
+        """Delete the price alert on ``symbol`` at ``price``.
+
+        ``price`` goes into the path as written, so pass it as it appears in
+        the alert's ``info`` (``"price:tETHUSD:220"`` -> ``"220"``).
+        """
+        data = self._m.post(f"auth/w/alert/price:{symbol}:{price}/del")
+        if (
+            not isinstance(data, list)
+            or len(data) == 0
+            or not isinstance(data[0], bool)
+        ):
+            raise GenericError(f"Unexpected Alert Delete response: {data!r}")
+        return data[0]
+
+    def get_settings(self, keys: list[str]) -> list[UserSetting]:
+        """Custom settings stored under ``keys`` (``api:...``)."""
+        # Keys as sent: the values are caller-defined objects.
+        return [
+            serializers.UserSetting.parse(*sub_data)
+            for sub_data in self._m.post(
+                "auth/r/settings", body={"keys": keys}, raw_keys=True
+            )
+        ]
+
+    def set_settings(self, settings: dict[str, Any]) -> Notification[list[Any]]:
+        """Create or overwrite custom settings; every key must match
+        ``/^api:[A-Za-z0-9_-]*$/``. ``data`` is ``[number_of_settings]``."""
+        return _Notification[list[Any]](None).parse(
+            *self._m.post("auth/w/settings/set", body={"settings": settings})
+        )
+
+    def delete_settings(self, keys: list[str]) -> Notification[list[Any]]:
+        """Delete the custom settings stored under ``keys``."""
+        # The page's field table names the field "Settings"; its request
+        # sample and the official bfx-api-node-rest client send "keys".
+        return _Notification[list[Any]](None).parse(
+            *self._m.post("auth/w/settings/del", body={"keys": keys})
+        )
 
     def get_balance_available_for_orders_or_offers(
         self,
@@ -293,6 +384,46 @@ class RestAuthEndpoints(Interface):
             serializers.Order, is_iterable=True
         ).parse(*self._m.post("auth/w/order/cancel/multi", body=body))
 
+    def submit_order_multi(
+        self, ops: list[tuple[OrderMultiOp, dict[str, Any]]]
+    ) -> Notification[list[Notification[list[Order]]]]:
+        """Send 1 to 75 order operations in one request.
+
+        Each op is ``(name, params)``: ``"on"`` submits (the
+        ``submit_order`` fields), ``"oc"`` cancels (``id``, or ``cid`` and
+        ``cid_date``), ``"oc_multi"`` cancels many (``id``/``cid``/``gid``
+        lists or ``all``) and ``"ou"`` updates (the ``update_order``
+        fields). ``data`` holds one notification per op, its ``data``
+        always a list of orders (empty when the op carried none).
+        """
+        if not 1 <= len(ops) <= _ORDER_MULTI_MAX_OPS:
+            raise ValueError(
+                f"submit_order_multi takes 1 to {_ORDER_MULTI_MAX_OPS} ops, "
+                f"got {len(ops)}"
+            )
+        for name, _ in ops:
+            if name not in _ORDER_MULTI_OPS:
+                raise ValueError(
+                    f"submit_order_multi: unknown op {name!r}; expected one "
+                    f"of {sorted(_ORDER_MULTI_OPS)}"
+                )
+
+        body = {"ops": [[name, params] for name, params in ops]}
+
+        notification = _Notification[list[Any]](None).parse(
+            *self._m.post("auth/w/order/multi", body=body)
+        )
+
+        results: list[Notification[list[Order]]] = []
+        for sub_data in notification.data or []:
+            sub = _Notification[list[Any]](None).parse(*sub_data)
+            sub.data = _orders(sub.data)
+            results.append(cast(Notification[list[Order]], sub))
+
+        notification.data = results
+
+        return cast(Notification[list[Notification[list[Order]]]], notification)
+
     def get_orders_history(
         self,
         *,
@@ -313,6 +444,26 @@ class RestAuthEndpoints(Interface):
         return [
             serializers.Order.parse(*sub_data)
             for sub_data in self._m.post(endpoint, body=body)
+        ]
+
+    def get_otc_orders_history(
+        self,
+        symbol: str,
+        *,
+        ids: list[int] | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        limit: int | None = None,
+    ) -> list[OtcOrder]:
+        """Historic OTC orders on ``symbol``; ``limit`` max 500."""
+        limit = clamp_limit("get_otc_orders_history", limit)
+        body = {"id": ids, "start": start, "end": end, "limit": limit}
+
+        return [
+            serializers.OtcOrder.parse(*sub_data)
+            for sub_data in self._m.post(
+                f"auth/r/orders/otc/{symbol}/hist", body=body
+            )
         ]
 
     def get_order_trades(self, symbol: str, id: int) -> list[OrderTrade]:
@@ -733,13 +884,48 @@ class RestAuthEndpoints(Interface):
         method: str,
         address: str,
         amount: str | float | Decimal,
+        *,
+        payment_id: str | None = None,
+        fee_deduct: int | None = None,
+        note: str | None = None,
+        travel_rule_tos: bool | None = None,
+        vasp_did: str | None = None,
+        vasp_name: str | None = None,
+        beneficiary_self: bool | None = None,
+        dest_firstname: str | None = None,
+        dest_lastname: str | None = None,
+        dest_corp_name: str | None = None,
     ) -> Notification[Withdrawal]:
-        body = {
+        """Request a withdrawal.
+
+        Travel rule details are optional: set ``travel_rule_tos`` to send
+        them, name the receiving VASP with ``vasp_did``/``vasp_name`` (DIDs
+        from ``https://api-pub.bitfinex.com/v2/ext/vasps``), and either set
+        ``beneficiary_self`` or give ``dest_firstname`` + ``dest_lastname``
+        or ``dest_corp_name``.
+        """
+        body: dict[str, Any] = {
             "wallet": wallet,
             "method": method,
             "address": address,
             "amount": amount,
         }
+
+        optional: dict[str, Any] = {
+            "payment_id": payment_id,
+            "fee_deduct": fee_deduct,
+            "note": note,
+            "travel_rule_tos": travel_rule_tos,
+            "vasp_did": vasp_did,
+            "vasp_name": vasp_name,
+            "beneficiary_self": beneficiary_self,
+            "dest_firstname": dest_firstname,
+            "dest_lastname": dest_lastname,
+            "dest_corp_name": dest_corp_name,
+        }
+
+        # Sent only when asked for, so the default request body is unchanged.
+        body.update({k: v for k, v in optional.items() if v is not None})
 
         return _Notification[Withdrawal](serializers.Withdrawal).parse(
             *self._m.post("auth/w/withdraw", body=body)
@@ -754,6 +940,32 @@ class RestAuthEndpoints(Interface):
                 body={"wallet": wallet, "method": method, "op_renew": op_renew},
             )
         )
+
+    def get_deposit_addresses(
+        self,
+        method: str,
+        *,
+        page: int | None = None,
+        page_size: int | None = None,
+    ) -> list[DepositAddressEntry]:
+        """Every deposit address of ``method`` (e.g. ``"bitcoin"``).
+
+        ``page`` defaults to 1; ``page_size`` is 20 to 100 (default 20).
+        """
+        body: dict[str, Any] = {"method": method}
+
+        # Sent only when asked for, so the default request body is unchanged.
+        if page is not None:
+            body["page"] = page
+        if page_size is not None:
+            body["pageSize"] = page_size
+
+        return [
+            serializers.DepositAddressEntry.parse(*sub_data)
+            for sub_data in self._m.post(
+                "auth/r/deposit/address/all", body=body
+            )
+        ]
 
     def generate_deposit_invoice(
         self, wallet: str, currency: str, amount: str | float | Decimal
