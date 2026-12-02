@@ -26,6 +26,7 @@ from bfxapi.types import (
     TradingPairRawBook,
     TradingPairTicker,
     TradingPairTrade,
+    Vasp,
     serializers,
 )
 
@@ -533,3 +534,34 @@ class RestPublicEndpoints(Interface):
         return serializers.FxRate.parse(
             *self._m.post("calc/fx", body={"ccy1": ccy1, "ccy2": ccy2})
         )
+
+    def get_vasps(self) -> list[Vasp]:
+        """Virtual asset service providers known to Bitfinex.
+
+        Public, unauthenticated. Pick the destination provider here for a
+        Travel Rule withdrawal: its ``id`` (a DID) is ``vasp_did`` and its
+        ``name`` is ``vasp_name`` in ``submit_wallet_withdrawal``.
+
+        Raises ValueError when the reply is not a list of objects that
+        each carry a string ``id`` and ``name``; other keys are ignored.
+        """
+        data = self._m.get("ext/vasps")
+
+        if not isinstance(data, list):
+            raise ValueError(
+                f"ext/vasps: expected a list, got {type(data).__name__}"
+            )
+
+        vasps: list[Vasp] = []
+        for row in data:
+            if not (
+                isinstance(row, dict)
+                and isinstance(row.get("id"), str)
+                and isinstance(row.get("name"), str)
+            ):
+                raise ValueError(
+                    "ext/vasps: expected each row as an object with string "
+                    f"'id' and 'name', got {row!r}"
+                )
+            vasps.append(serializers.Vasp.parse(row["id"], row["name"]))
+        return vasps

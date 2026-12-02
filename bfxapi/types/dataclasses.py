@@ -205,6 +205,19 @@ class FxRate(_Type):
     current_rate: float
 
 
+@dataclass
+class Vasp(_Type):
+    """One virtual asset service provider of ``GET /v2/ext/vasps``.
+
+    ``id`` is the provider's DID (``did:ethr:0x...``): pass it as
+    ``vasp_did`` and ``name`` as ``vasp_name`` to
+    ``submit_wallet_withdrawal`` for a Travel Rule withdrawal.
+    """
+
+    id: str
+    name: str
+
+
 # endregion
 
 # region Dataclass definitions for types of auth use

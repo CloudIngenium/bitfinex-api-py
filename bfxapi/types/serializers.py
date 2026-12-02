@@ -27,6 +27,7 @@ __serializers__ = [
     "TradingMarketAveragePrice",
     "FundingMarketAveragePrice",
     "FxRate",
+    "Vasp",
     "UserInfo",
     "LoginHistory",
     "BalanceAvailable",
@@ -305,6 +306,10 @@ FundingMarketAveragePrice = generate_labeler_serializer(
 
 FxRate = generate_labeler_serializer(
     name="FxRate", klass=dataclasses.FxRate, labels=["current_rate"]
+)
+
+Vasp = generate_labeler_serializer(
+    name="Vasp", klass=dataclasses.Vasp, labels=["id", "name"]
 )
 
 # endregion

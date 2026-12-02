@@ -284,6 +284,39 @@ The first time this happens for a method, the client issues a `bfxapi.rest.excep
 A value that is not a finite number is sent unchanged. \
 Since the client sends the documented maximum, a pagination loop that stops on a short page must compare the returned length against that maximum (or against `min(limit, maximum)`), not against the `limit` it asked for.
 
+## Travel Rule: choosing the receiving VASP
+
+`bfx.rest.public.get_vasps()` (public `GET /v2/ext/vasps`) lists the virtual asset service providers Bitfinex knows, as `Vasp(id, name)`. \
+`id` is the provider's DID: pass it as `vasp_did`, and `name` as `vasp_name`, to `bfx.rest.auth.submit_wallet_withdrawal`. \
+A reply that is not a list of objects with string `id` and `name` raises `ValueError`.
+
+```python
+vasp = next(v for v in bfx.rest.public.get_vasps() if v.name == "Kraken")
+
+bfx.rest.auth.submit_wallet_withdrawal(
+    "exchange", "bitcoin", address, "0.01",
+    travel_rule_tos=True, vasp_did=vasp.id, vasp_name=vasp.name,
+    beneficiary_self=True,
+)
+```
+
+## Several order operations in one input (`ox_multi`)
+
+**Requires user authentication.**
+
+`bfx.wss.inputs.submit_order_multi` sends 1 to 75 `(op, params)` pairs as one `ox_multi` input, like `bfx.rest.auth.submit_order_multi`: \
+`"on"` submits an order, `"oc"` cancels one, `"oc_multi"` cancels many and `"ou"` updates one. \
+An empty batch, more than 75 ops, an unknown op or params that are not a mapping raise `ValueError` and send nothing. \
+Each op is confirmed or refused by its own `n` notification and order events; the call returning only means the frame was sent.
+
+```python
+await bfx.wss.inputs.submit_order_multi([
+    ("on", {"type": "EXCHANGE LIMIT", "symbol": "tBTCUSD", "amount": "0.1", "price": "30000"}),
+    ("oc", {"id": 123456}),
+    ("ou", {"id": 654321, "price": "31000"}),
+])
+```
+
 # Advanced features
 
 ## Using custom notifications

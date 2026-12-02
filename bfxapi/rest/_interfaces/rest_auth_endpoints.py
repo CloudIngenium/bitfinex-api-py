@@ -1,4 +1,4 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, cast, get_args
 
@@ -7,6 +7,7 @@ from bfxapi._utils.json_encoder import (
     _plain_decimal,
     _PlainJSON,
 )
+from bfxapi._utils.order_multi import OrderMultiOp, order_multi_ops
 from bfxapi.rest._interface import Interface
 from bfxapi.rest._limits import clamp_limit
 from bfxapi.rest.exceptions import (
@@ -102,14 +103,6 @@ def _alert_price(price: str | float | Decimal) -> str:
         return _plain_decimal(price)
     except _NonFiniteNumber as e:
         raise NonFiniteNumberError(str(e), value=e.value) from e
-
-
-OrderMultiOp = Literal["on", "oc", "oc_multi", "ou"]
-
-_ORDER_MULTI_OPS: frozenset[str] = frozenset(get_args(OrderMultiOp))
-
-# "Max 75 operations per request" (rest-auth-order-multi).
-_ORDER_MULTI_MAX_OPS = 75
 
 
 def _orders(data: Any) -> list[Order]:
@@ -542,25 +535,7 @@ class RestAuthEndpoints(Interface):
         own STATUS stays the caller's to check. A batch of only ``oc`` /
         ``oc_multi`` ops counts as a cancel for ``refused_writes``.
         """
-        if not 1 <= len(ops) <= _ORDER_MULTI_MAX_OPS:
-            raise ValueError(
-                f"submit_order_multi takes 1 to {_ORDER_MULTI_MAX_OPS} ops, "
-                f"got {len(ops)}"
-            )
-        for name, params in ops:
-            if name not in _ORDER_MULTI_OPS:
-                raise ValueError(
-                    f"submit_order_multi: unknown op {name!r}; expected one "
-                    f"of {sorted(_ORDER_MULTI_OPS)}"
-                )
-            if not isinstance(params, Mapping):
-                raise ValueError(
-                    f"submit_order_multi: op {name!r} params must be a "
-                    f"mapping, got {type(params).__name__}"
-                )
-
-        # The body encoder recurses into dicts only: copy each mapping.
-        body = {"ops": [[name, dict(params)] for name, params in ops]}
+        body = {"ops": order_multi_ops("submit_order_multi", ops)}
 
         notification = _Notification[list[Any]](None).parse(
             *self._write(
@@ -1060,7 +1035,7 @@ class RestAuthEndpoints(Interface):
 
         Travel rule details are optional: set ``travel_rule_tos`` to send
         them, name the receiving VASP with ``vasp_did``/``vasp_name`` (DIDs
-        from ``https://api-pub.bitfinex.com/v2/ext/vasps``), and either set
+        from ``rest.public.get_vasps()``), and either set
         ``beneficiary_self`` or give ``dest_firstname`` + ``dest_lastname``
         or ``dest_corp_name``.
         """
