@@ -1,6 +1,27 @@
 import json
+from collections.abc import Mapping
+from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
+
+
+@dataclass(frozen=True)
+class _PlainJSON:
+    """A body value sent as plain JSON, outside the wire adaption.
+
+    ``_adapter`` turns bools into 1/0, floats and Decimals into strings and
+    drops None in dicts: Bitfinex's convention for most fields. A field
+    Bitfinex documents as a real JSON boolean, or a caller-defined payload
+    (custom settings), is wrapped in this marker instead: bools stay
+    ``true``/``false``, numbers stay JSON numbers (a Decimal becomes an int
+    when integral, else a float, and a ValueError when no float holds it
+    exactly), None stays ``null`` inside it, and NaN or
+    an infinity still raises _NonFiniteNumber. ``_PlainJSON(None)`` as a
+    dict value is dropped like any other None.
+    """
+
+    value: Any
+
 
 _ExtJSON = (
     dict[str, "_ExtJSON"]
@@ -10,10 +31,19 @@ _ExtJSON = (
     | float
     | str
     | Decimal
+    | _PlainJSON
     | None
 )
 
-_StrictJSON = dict[str, "_StrictJSON"] | list["_StrictJSON"] | int | str | None
+_StrictJSON = (
+    dict[str, "_StrictJSON"]
+    | list["_StrictJSON"]
+    | bool
+    | int
+    | float
+    | str
+    | None
+)
 
 
 def _clear(dictionary: dict[str, Any]) -> dict[str, Any]:
@@ -71,7 +101,36 @@ def _plain_decimal(value: float | Decimal) -> str:
     return "0" if text == "-0" else text
 
 
+def _plain(data: Any) -> _StrictJSON:
+    """``data`` as plain JSON values; see _PlainJSON."""
+    if data is None or isinstance(data, bool | int | str):
+        return data
+    if isinstance(data, float | Decimal):
+        number = _require_finite(data)
+        if isinstance(data, float):
+            return float(data)
+        if number == number.to_integral_value():
+            return int(number)
+        result = float(number)
+        # A JSON number is read back as a double: refuse a Decimal one
+        # cannot hold exactly (too many digits, 1E-400 -> 0.0, overflow).
+        if Decimal(repr(result)) != number:
+            raise ValueError(
+                f"Decimal {data!r} has no exact float form; pass a float "
+                "or round it first"
+            )
+        return result
+    if isinstance(data, Mapping):
+        return {key: _plain(value) for key, value in data.items()}
+    if isinstance(data, list | tuple):
+        return [_plain(item) for item in data]
+    # Anything else reaches json.dumps as is, which raises its TypeError.
+    return cast(_StrictJSON, data)
+
+
 def _adapter(data: _ExtJSON, *, finite: bool = False) -> _StrictJSON:
+    if isinstance(data, _PlainJSON):
+        return _plain(data.value)
     if isinstance(data, bool):
         return int(data)
     if isinstance(data, float | Decimal):

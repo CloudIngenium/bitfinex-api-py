@@ -1,5 +1,9 @@
 import dataclasses
+import hashlib
+import hmac
+import json
 from decimal import Decimal
+from types import MappingProxyType
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -7,9 +11,10 @@ import pytest
 import requests
 
 from bfxapi import Client
+from bfxapi._utils.json_encoder import _PlainJSON
 from bfxapi.rest._interface.middleware import Middleware
 from bfxapi.rest._interfaces.rest_auth_endpoints import RestAuthEndpoints
-from bfxapi.rest.exceptions import GenericError
+from bfxapi.rest.exceptions import GenericError, NonFiniteNumberError
 from bfxapi.types import (
     AccountSummary,
     Alert,
@@ -1926,6 +1931,13 @@ class TestOrderMulti:
             ep.submit_order_multi([("oc_all", {})])  # type: ignore[list-item]
         mock_m.post.assert_not_called()
 
+    @pytest.mark.parametrize("params", [None, [("id", 1)], "id=1", 7])
+    def test_submit_order_multi_rejects_non_mapping_params(self, params):
+        ep, mock_m = _make_endpoint()
+        with pytest.raises(ValueError, match="params"):
+            ep.submit_order_multi([("oc", params)])
+        mock_m.post.assert_not_called()
+
     def test_submit_order_multi_rejects_empty_and_over_75(self):
         ep, mock_m = _make_endpoint()
         with pytest.raises(ValueError, match="1 to 75"):
@@ -1972,8 +1984,64 @@ class TestAlertWrites:
         ep, mock_m = _make_endpoint()
         mock_m.post.return_value = ["price:tBTCUSD:1", "price", "tBTCUSD", 1, 5]
         ep.set_alert("price", "tBTCUSD", Decimal("1"), count=5)
-        assert mock_m.post.call_args.kwargs["body"]["count"] == 5
-        assert mock_m.post.call_args.kwargs["body"]["price"] == Decimal("1")
+        mock_m.post.assert_called_once_with(
+            "auth/w/alert/set",
+            body={
+                "type": "price",
+                "symbol": "tBTCUSD",
+                "price": Decimal("1"),
+                "count": 5,
+            },
+        )
+
+    @pytest.mark.parametrize(
+        ("price", "segment"),
+        [
+            (600, "600"),
+            (600.0, "600"),
+            (Decimal("600.0"), "600"),
+            (Decimal("6E+2"), "600"),
+            (0.5, "0.5"),
+            (1e-05, "0.00001"),
+        ],
+    )
+    def test_delete_alert_normalises_price(self, price, segment):
+        # Alert keys carry the price as Bitfinex prints the number
+        # ("price:tETHUSD:220"), so 600.0 must address the "600" alert.
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [True]
+        ep.delete_alert("tBTCUSD", price)
+        mock_m.post.assert_called_once_with(
+            f"auth/w/alert/price:tBTCUSD:{segment}/del"
+        )
+
+    @pytest.mark.parametrize("price", ["600.0", "220", "0.00001", "1e-5", "x"])
+    def test_delete_alert_passes_a_string_price_unchanged(self, price):
+        # A string is copied from Alert.info or the alert key: sent as is.
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [True]
+        ep.delete_alert("tBTCUSD", price)
+        mock_m.post.assert_called_once_with(
+            f"auth/w/alert/price:tBTCUSD:{price}/del"
+        )
+
+    @pytest.mark.parametrize(
+        "price",
+        [
+            float("nan"),
+            float("inf"),
+            Decimal("NaN"),
+            Decimal("-Infinity"),
+            "nan",
+            "inf",
+            " -Infinity ",
+        ],
+    )
+    def test_delete_alert_rejects_non_finite_price(self, price):
+        ep, mock_m = _make_endpoint()
+        with pytest.raises(NonFiniteNumberError):
+            ep.delete_alert("tBTCUSD", price)
+        mock_m.post.assert_not_called()
 
     def test_delete_alert(self):
         ep, mock_m = _make_endpoint()
@@ -2022,7 +2090,11 @@ class TestUserSettings:
         result = ep.set_settings({"api:key1": "foo", "api:key2": {"bar": 2}})
         mock_m.post.assert_called_once_with(
             "auth/w/settings/set",
-            body={"settings": {"api:key1": "foo", "api:key2": {"bar": 2}}},
+            body={
+                "settings": _PlainJSON(
+                    {"api:key1": "foo", "api:key2": {"bar": 2}}
+                )
+            },
         )
         assert result.type == "acc_ss"
         assert result.status == "SUCCESS"
@@ -2142,10 +2214,10 @@ class TestWithdrawalTravelRule:
                 "payment_id": "memo-1",
                 "fee_deduct": 1,
                 "note": "rent",
-                "travel_rule_tos": True,
+                "travel_rule_tos": _PlainJSON(True),
                 "vasp_did": "did:ethr:0x1",
                 "vasp_name": "Some VASP",
-                "beneficiary_self": False,
+                "beneficiary_self": _PlainJSON(False),
                 "dest_firstname": "Ada",
                 "dest_lastname": "Lovelace",
                 "dest_corp_name": "Analytical Ltd",
@@ -2171,8 +2243,8 @@ class TestWithdrawalTravelRule:
             "method": "ethereum",
             "address": "0xabc",
             "amount": "0.01",
-            "travel_rule_tos": True,
-            "beneficiary_self": True,
+            "travel_rule_tos": _PlainJSON(True),
+            "beneficiary_self": _PlainJSON(True),
         }
 
 
@@ -2196,3 +2268,151 @@ class TestLoginHistoryParams:
             "auth/r/logins/hist",
             body={"start": None, "end": None, "limit": 5},
         )
+
+
+def _sent_body(call: Any, reply: Any) -> str:
+    """The JSON body string ``call(auth)`` signs and sends.
+
+    Runs the real Middleware with ``requests.post`` stubbed, so the body is
+    the encoder's output, not the dict the endpoint builds.
+    """
+    with patch("requests.post", return_value=_wire(json.dumps(reply))) as post:
+        call(Client("k", "s").rest.auth)
+    post.assert_called_once()
+    data = post.call_args.kwargs["data"]
+    assert isinstance(data, str)
+    return data
+
+
+class TestEncodedBodies:
+    _SS_REPLY = [0, "acc_ss", None, None, [1], None, "SUCCESS", None]
+    _WD_REPLY = _notification(
+        [13080092, None, "ethereum", None, "exchange", 0.01, None, None, 0.1],
+        kind="acc_wd-req",
+    )
+
+    def test_set_settings_sends_plain_json(self):
+        body = _sent_body(
+            lambda auth: auth.set_settings(
+                {
+                    "api:cfg": {
+                        "on": True,
+                        "off": False,
+                        "ratio": 0.5,
+                        "n": 3,
+                        "x": None,
+                        "list": [True, 1.25, None, "s"],
+                    },
+                    "api:flag": False,
+                    "api:none": None,
+                }
+            ),
+            self._SS_REPLY,
+        )
+        # A top-level None is dropped (pre-#57 behaviour); None nested
+        # inside a value stays null.
+        assert body == (
+            '{"settings": {"api:cfg": {"on": true, "off": false, '
+            '"ratio": 0.5, "n": 3, "x": null, '
+            '"list": [true, 1.25, null, "s"]}, '
+            '"api:flag": false}}'
+        )
+
+    def test_submit_order_multi_accepts_any_mapping(self):
+        reply = [0, "ox_multi-req", None, None, [], None, "SUCCESS", None]
+        body = _sent_body(
+            lambda auth: auth.submit_order_multi(
+                [("oc", MappingProxyType({"id": 1, "flag": True}))]
+            ),
+            reply,
+        )
+        assert body == '{"ops": [["oc", {"id": 1, "flag": 1}]]}'
+
+    def test_signature_covers_the_exact_body_sent(self):
+        with patch(
+            "requests.post", return_value=_wire(json.dumps(self._SS_REPLY))
+        ) as post:
+            Client("dummy-key", "dummy-secret").rest.auth.set_settings(
+                {"api:a": Decimal("0.25")}
+            )
+        kwargs = post.call_args.kwargs
+        headers = kwargs["headers"]
+        message = (
+            f"/api/v2/auth/w/settings/set{headers['bfx-nonce']}{kwargs['data']}"
+        )
+        expected = hmac.new(
+            b"dummy-secret", message.encode("utf8"), hashlib.sha384
+        ).hexdigest()
+        assert headers["bfx-signature"] == expected
+        assert headers["bfx-apikey"] == "dummy-key"
+
+    def test_set_settings_decimal_goes_out_as_a_number(self):
+        body = _sent_body(
+            lambda auth: auth.set_settings(
+                {"api:a": Decimal("0.25"), "api:b": Decimal("2.0")}
+            ),
+            self._SS_REPLY,
+        )
+        assert body == '{"settings": {"api:a": 0.25, "api:b": 2}}'
+
+    @pytest.mark.parametrize(
+        "value", [float("nan"), float("inf"), -float("inf"), Decimal("NaN")]
+    )
+    def test_set_settings_rejects_non_finite(self, value):
+        with patch("requests.post") as post:
+            with pytest.raises(NonFiniteNumberError):
+                Client("k", "s").rest.auth.set_settings(
+                    {"api:cfg": {"deep": [value]}}
+                )
+        post.assert_not_called()
+
+    def test_withdraw_travel_rule_booleans_are_json_booleans(self):
+        body = _sent_body(
+            lambda auth: auth.submit_wallet_withdrawal(
+                "exchange",
+                "ethereum",
+                "0xabc",
+                0.01,
+                fee_deduct=1,
+                travel_rule_tos=True,
+                vasp_did="did:ethr:0x1",
+                beneficiary_self=False,
+            ),
+            self._WD_REPLY,
+        )
+        assert body == (
+            '{"wallet": "exchange", "method": "ethereum", '
+            '"address": "0xabc", "amount": "0.01", "fee_deduct": 1, '
+            '"travel_rule_tos": true, "vasp_did": "did:ethr:0x1", '
+            '"beneficiary_self": false}'
+        )
+
+    def test_withdraw_without_travel_rule_is_unchanged(self):
+        body = _sent_body(
+            lambda auth: auth.submit_wallet_withdrawal(
+                "exchange", "ethereum", "0xabc", "0.01"
+            ),
+            self._WD_REPLY,
+        )
+        assert body == (
+            '{"wallet": "exchange", "method": "ethereum", '
+            '"address": "0xabc", "amount": "0.01"}'
+        )
+
+    def test_cancel_order_multi_all_stays_an_int(self):
+        # Documented as an int: the plain-JSON marker must not leak here.
+        body = _sent_body(
+            lambda auth: auth.cancel_order_multi(all=True),
+            [0, "oc_multi-req", None, None, [], None, "SUCCESS", None],
+        )
+        assert body == '{"all": 1}'
+
+    def test_login_history_without_args_sends_empty_object(self):
+        body = _sent_body(lambda auth: auth.get_login_history(), [])
+        assert body == "{}"
+
+    def test_login_history_int_bounds(self):
+        body = _sent_body(
+            lambda auth: auth.get_login_history(start=1, end=2), []
+        )
+        assert body == '{"start": 1, "end": 2}'

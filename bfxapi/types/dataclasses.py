@@ -712,6 +712,9 @@ class UserSetting(_Type):
     #: Matches ``/^api:[A-Za-z0-9_-]*$/``.
     key: str
     #: Whatever was stored under ``key``, passed through untouched.
+    #: ``set_settings`` stores values as plain JSON, so bools, numbers and
+    #: nulls written through it come back as JSON values, not as 1/0 or
+    #: number strings.
     value: Any
 
 
