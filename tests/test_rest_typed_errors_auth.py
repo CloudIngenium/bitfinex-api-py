@@ -24,6 +24,7 @@ import bfxapi.rest
 from bfxapi.exceptions import InvalidCredentialError
 from bfxapi.rest._interface.middleware import Middleware
 from bfxapi.rest.exceptions import (
+    ApiRateLimitError,
     AuthenticationError,
     BfxApiError,
     GenericError,
@@ -34,7 +35,7 @@ from bfxapi.rest.exceptions import (
     RequestParameterError,
     UnexpectedApiError,
 )
-from bfxapi.rest.retry import is_retryable
+from bfxapi.rest.retry import is_retryable, retry_with_backoff
 
 POST = "bfxapi.rest._interface.middleware.requests.post"
 GET = "bfxapi.rest._interface.middleware.requests.get"
@@ -143,6 +144,39 @@ class TestAuthenticationError:
         assert type(err) is InvalidCredentialError
         assert not isinstance(err, AuthenticationError)
 
+    @pytest.mark.parametrize("status", [401, 403])
+    def test_10114_at_401_or_403_is_still_a_nonce_error(self, status):
+        err = _raised_post(
+            _error(10114, "nonce: small"), status, "auth/w/order/submit"
+        )
+        assert type(err) is NonceError
+        assert err.status_code == status
+        assert err.retryable is True
+        assert is_retryable(err)
+
+    @pytest.mark.parametrize("status", [401, 403])
+    def test_11010_at_401_or_403_is_still_an_api_rate_limit(self, status):
+        err = _raised_post(
+            _error(11010, "ratelimit: error"), status, "auth/r/wallets"
+        )
+        assert type(err) is ApiRateLimitError
+        assert not isinstance(err, AuthenticationError)
+        assert err.status_code == status
+        assert is_retryable(err)
+
+    def test_10100_at_401_is_still_an_invalid_credential_error(self):
+        err = _raised_post(
+            _error(10100, "apikey: invalid"), 401, "auth/r/wallets"
+        )
+        assert type(err) is InvalidCredentialError
+        assert not isinstance(err, AuthenticationError)
+        assert not is_retryable(err, idempotent=True)
+
+    def test_authentication_error_retryable_is_false(self):
+        assert AuthenticationError.retryable is False
+        assert AuthenticationError("x").retryable is False
+        assert "retryable" in (AuthenticationError.__doc__ or "")
+
     @pytest.mark.parametrize("code", [10111, 10112, 10113, 10114])
     def test_old_except_runtime_error_still_catches(self, code):
         with patch(POST) as p:
@@ -168,9 +202,10 @@ class TestNotFoundError:
         assert err.status_code == 404
         assert err.raw == HTML_404
         assert err.code is None
-        # Same message and transport state the InvalidResponseError had.
+        # Same message the InvalidResponseError had.
         assert str(err) == "Expecting value: line 1 column 1 (char 0)"
-        assert err.retryable is True
+        # G20b: a wrong endpoint never recovers, so it is not retryable.
+        assert err.retryable is False
         assert err.outcome_unknown is False
         assert err.response is not None
 
@@ -178,6 +213,39 @@ class TestNotFoundError:
         err = _raised_post(HTML_404, 404, "auth/w/nonexistent")
         assert type(err) is NotFoundError
         assert err.outcome_unknown is False
+        assert err.retryable is False
+
+    @pytest.mark.parametrize("idempotent", [False, True])
+    def test_not_retryable_on_reads(self, idempotent):
+        err = _raised_get(HTML_404, 404)
+        assert is_retryable(err, idempotent=idempotent) is False
+
+    @pytest.mark.parametrize("idempotent", [False, True])
+    def test_not_retryable_on_writes(self, idempotent):
+        err = _raised_post(HTML_404, 404, "auth/w/nonexistent")
+        assert is_retryable(err, idempotent=idempotent) is False
+
+    def test_retry_with_backoff_raises_at_once(self):
+        calls: list[int] = []
+
+        def fn():
+            calls.append(1)
+            raise _raised_get(HTML_404, 404)
+
+        with pytest.raises(NotFoundError):
+            retry_with_backoff(fn, max_attempts=5, idempotent=True)
+        assert len(calls) == 1
+
+    def test_constructed_directly_is_not_retryable(self):
+        err = NotFoundError("Expecting value", "", 0, retryable=True)
+        assert err.retryable is False
+        assert not is_retryable(err, idempotent=True)
+
+    def test_a_non_json_400_stays_retryable(self):
+        # Only the 404 changes; other rejected 4xx keep their state.
+        err = _raised_get(HTML_404, 400)
+        assert type(err) is InvalidResponseError
+        assert err.retryable is True
 
     def test_empty_404(self):
         assert type(_raised_get("", 404)) is NotFoundError

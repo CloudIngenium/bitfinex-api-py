@@ -33,6 +33,7 @@ from bfxapi.rest.exceptions import (
     InsufficientFundsError,
     NetworkError,
     NonceError,
+    NotFoundError,
     RateLimitError,
     RefusedWriteError,
     RequestParameterError,
@@ -92,6 +93,9 @@ def is_retryable(error: BaseException, *, idempotent: bool = False) -> bool:
             retried, and only then does a message keyword count.
     """
     if _refused_write_in_chain(error):
+        return False
+    if isinstance(error, NotFoundError):
+        # A wrong or retired endpoint: the same path gets the same 404.
         return False
     if isinstance(error, _ALWAYS_RETRYABLE):
         return True
