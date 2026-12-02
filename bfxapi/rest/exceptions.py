@@ -198,6 +198,19 @@ class InvalidResponseError(
         self.status_code = status_code
         self._set_transport_state(retryable, outcome_unknown, retry_after_ms)
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The inherited reduce replays the decode error's own args, which
+        # under simplejson are (msg, doc, pos, end): one too many for this
+        # constructor. Rebuild from (msg, doc, pos) and restore the
+        # transport state; the live HTTP request/response are not carried
+        # across a process boundary.
+        state = {
+            k: v
+            for k, v in self.__dict__.items()
+            if k not in ("request", "response")
+        }
+        return (type(self), (self.msg, self.doc, self.pos), state)
+
 
 class NotFoundError(InvalidResponseError):
     """HTTP 404 with a body that is not JSON: Bitfinex answers an unknown

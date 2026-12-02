@@ -648,3 +648,41 @@ def test_the_old_except_clause_still_catches_it(
         assert isinstance(e, BfxBaseException)
     else:  # pragma: no cover - the call must raise
         pytest.fail(f"{scenario} did not raise")
+
+
+@pytest.mark.parametrize(
+    "klass, status, unknown",
+    [
+        (InvalidResponseError, 502, False),
+        (InvalidResponseError, 502, True),
+        (NotFoundError, 404, False),
+    ],
+)
+def test_invalid_response_errors_rebuild_from_their_reduce(
+    klass, status, unknown
+):
+    # copy.copy rebuilds through __reduce_ex__, the same path a
+    # multiprocessing hop takes; under simplejson the inherited reduce
+    # replayed four args into a three-arg constructor.
+    import copy
+
+    err = klass(
+        "Expecting value",
+        "<html>",
+        0,
+        retryable=not unknown,
+        outcome_unknown=unknown,
+        retry_after_ms=1500,
+        status_code=status,
+        response=_response(status, "<html>"),
+    )
+    back = copy.copy(err)
+    assert type(back) is klass
+    assert (back.msg, back.doc, back.pos) == ("Expecting value", "<html>", 0)
+    assert back.status_code == status
+    assert back.retryable is err.retryable
+    assert back.outcome_unknown is err.outcome_unknown
+    assert back.retry_after_ms == err.retry_after_ms
+    assert back.raw == "<html>"
+    assert str(back) == str(err)
+    assert getattr(back, "response", None) is None
