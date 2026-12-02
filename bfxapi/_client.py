@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 from bfxapi._utils.logging import ColorLogger
 from bfxapi.exceptions import IncompleteCredentialError
 from bfxapi.rest import BfxRestInterface
+from bfxapi.rest._interfaces.rest_auth_endpoints import RefusedWrites
 from bfxapi.websocket import BfxWebSocketClient
 
 if TYPE_CHECKING:
@@ -31,6 +32,7 @@ class Client:
         lossless_financial_decode: bool = False,
         dms: int | None = None,
         nonce_provider: Callable[[], int] | None = None,
+        refused_writes: RefusedWrites = "raise_except_cancel",
     ) -> None:
         """
         Args:
@@ -54,6 +56,16 @@ class Client:
                 anything but a positive int, the call fails with
                 `bfxapi.exceptions.NonceProviderError` before anything is
                 signed or sent.
+            refused_writes: What a REST write (``client.rest.auth``)
+                answered HTTP 200 with a notification whose STATUS is
+                ERROR or FAILURE does. ``"raise_except_cancel"`` (the
+                default): it raises
+                `bfxapi.rest.exceptions.RefusedWriteError`, except the
+                order and funding-offer cancels, which return the
+                Notification (an id already gone answers ERROR).
+                ``"raise"``: the cancels raise too. ``"return"``: every
+                write returns the Notification, as before. The WebSocket
+                is not affected.
         """
         if nonce_provider is not None and not callable(nonce_provider):
             raise TypeError(
@@ -98,6 +110,7 @@ class Client:
             lossless_financial_decode=lossless_financial_decode,
             decimal_mode=scoped_decimal_mode,
             nonce_provider=nonce_provider,
+            refused_writes=refused_writes,
         )
 
         logger = ColorLogger("bfxapi", level="INFO")

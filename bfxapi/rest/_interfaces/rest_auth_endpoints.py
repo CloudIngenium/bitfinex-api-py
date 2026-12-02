@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, cast, get_args
 
@@ -9,7 +9,11 @@ from bfxapi._utils.json_encoder import (
 )
 from bfxapi.rest._interface import Interface
 from bfxapi.rest._limits import clamp_limit
-from bfxapi.rest.exceptions import GenericError, NonFiniteNumberError
+from bfxapi.rest.exceptions import (
+    GenericError,
+    NonFiniteNumberError,
+    RefusedWriteError,
+)
 from bfxapi.types import (
     AccountSummary,
     Alert,
@@ -138,7 +142,74 @@ def _money(value: Any) -> Any:
     return value
 
 
+RefusedWrites = Literal["raise", "raise_except_cancel", "return"]
+
+_REFUSED_WRITES_MODES: frozenset[str] = frozenset(get_args(RefusedWrites))
+
+# Order multi-ops that only cancel: a batch of these alone is a cancel.
+_ORDER_MULTI_CANCEL_OPS: frozenset[str] = frozenset({"oc", "oc_multi"})
+
+
 class RestAuthEndpoints(Interface):
+    def __init__(
+        self,
+        host: str,
+        api_key: str | None = None,
+        api_secret: str | None = None,
+        *,
+        lossless_financial_decode: bool = False,
+        decimal_mode: bool | None = None,
+        nonce_provider: Callable[[], int] | None = None,
+        refused_writes: RefusedWrites = "raise_except_cancel",
+    ):
+        """
+        Args:
+            refused_writes: What a write answered with a notification whose
+                STATUS is ERROR or FAILURE does. ``"raise"``: every such
+                write raises `RefusedWriteError`. ``"raise_except_cancel"``
+                (default): the same, except the cancels (`cancel_order`,
+                `cancel_order_multi`, `cancel_funding_offer`,
+                `cancel_all_funding_offers`, and `submit_order_multi` when
+                every op is ``oc``/``oc_multi``), which return the
+                Notification as before: Bitfinex answers ERROR ("Order not
+                found") for an id already filled or cancelled, which a
+                caller usually treats as done. ``"return"``: no write
+                raises, the behaviour before `RefusedWriteError`.
+        """
+        if refused_writes not in _REFUSED_WRITES_MODES:
+            raise ValueError(
+                f"refused_writes must be one of "
+                f"{sorted(_REFUSED_WRITES_MODES)}, got {refused_writes!r}"
+            )
+        super().__init__(
+            host,
+            api_key,
+            api_secret,
+            lossless_financial_decode=lossless_financial_decode,
+            decimal_mode=decimal_mode,
+            nonce_provider=nonce_provider,
+        )
+        self._refused_writes: RefusedWrites = refused_writes
+
+    def _write(
+        self, endpoint: str, body: Any | None = None, *, cancel: bool = False
+    ) -> Any:
+        """POST a write that answers with a notification; the reply.
+
+        Raises `RefusedWriteError` when the reply's top-level STATUS is
+        ERROR or FAILURE, unless ``refused_writes`` lets it through
+        (``"return"``, or ``"raise_except_cancel"`` for a ``cancel``).
+        """
+        reply = self._m.post(endpoint, body=body)
+        if self._refused_writes == "return" or (
+            cancel and self._refused_writes == "raise_except_cancel"
+        ):
+            return reply
+        refused = RefusedWriteError.from_reply(endpoint, reply)
+        if refused is not None:
+            raise refused
+        return reply
+
     def get_user_info_raw(self) -> list[Any]:
         """Authenticated identity proof without legacy model field remapping."""
         data = self._m.post("auth/r/info/user")
@@ -295,7 +366,7 @@ class RestAuthEndpoints(Interface):
             )
         }
         return _Notification[list[Any]](None).parse(
-            *self._m.post("auth/w/settings/set", body=body)
+            *self._write("auth/w/settings/set", body=body)
         )
 
     def delete_settings(self, keys: list[str]) -> Notification[list[Any]]:
@@ -303,7 +374,7 @@ class RestAuthEndpoints(Interface):
         # The page's field table names the field "Settings"; its request
         # sample and the official bfx-api-node-rest client send "keys".
         return _Notification[list[Any]](None).parse(
-            *self._m.post("auth/w/settings/del", body={"keys": keys})
+            *self._write("auth/w/settings/del", body={"keys": keys})
         )
 
     def get_balance_available_for_orders_or_offers(
@@ -380,7 +451,7 @@ class RestAuthEndpoints(Interface):
         }
 
         return _Notification[Order](serializers.Order).parse(
-            *self._m.post("auth/w/order/submit", body=body)
+            *self._write("auth/w/order/submit", body=body)
         )
 
     def update_order(
@@ -415,7 +486,7 @@ class RestAuthEndpoints(Interface):
         }
 
         return _Notification[Order](serializers.Order).parse(
-            *self._m.post("auth/w/order/update", body=body)
+            *self._write("auth/w/order/update", body=body)
         )
 
     def cancel_order(
@@ -426,9 +497,10 @@ class RestAuthEndpoints(Interface):
         cid_date: str | None = None,
     ) -> Notification[Order]:
         return _Notification[Order](serializers.Order).parse(
-            *self._m.post(
+            *self._write(
                 "auth/w/order/cancel",
                 body={"id": id, "cid": cid, "cid_date": cid_date},
+                cancel=True,
             )
         )
 
@@ -444,7 +516,9 @@ class RestAuthEndpoints(Interface):
 
         return _Notification[list[Order]](
             serializers.Order, is_iterable=True
-        ).parse(*self._m.post("auth/w/order/cancel/multi", body=body))
+        ).parse(
+            *self._write("auth/w/order/cancel/multi", body=body, cancel=True)
+        )
 
     def submit_order_multi(
         self, ops: list[tuple[OrderMultiOp, dict[str, Any]]]
@@ -457,6 +531,10 @@ class RestAuthEndpoints(Interface):
         lists or ``all``) and ``"ou"`` updates (the ``update_order``
         fields). ``data`` holds one notification per op, its ``data``
         always a list of orders (empty when the op carried none).
+
+        Only the top-level STATUS can raise `RefusedWriteError`; each op's
+        own STATUS stays the caller's to check. A batch of only ``oc`` /
+        ``oc_multi`` ops counts as a cancel for ``refused_writes``.
         """
         if not 1 <= len(ops) <= _ORDER_MULTI_MAX_OPS:
             raise ValueError(
@@ -479,7 +557,11 @@ class RestAuthEndpoints(Interface):
         body = {"ops": [[name, dict(params)] for name, params in ops]}
 
         notification = _Notification[list[Any]](None).parse(
-            *self._m.post("auth/w/order/multi", body=body)
+            *self._write(
+                "auth/w/order/multi",
+                body=body,
+                cancel=all(name in _ORDER_MULTI_CANCEL_OPS for name, _ in ops),
+            )
         )
 
         results: list[Notification[list[Order]]] = []
@@ -620,7 +702,7 @@ class RestAuthEndpoints(Interface):
         self, id: int, *, amount: str | float | Decimal | None = None
     ) -> Notification[PositionClaim]:
         return _Notification[PositionClaim](serializers.PositionClaim).parse(
-            *self._m.post(
+            *self._write(
                 "auth/w/position/claim", body={"id": id, "amount": amount}
             )
         )
@@ -631,7 +713,7 @@ class RestAuthEndpoints(Interface):
         return _Notification[PositionIncrease](
             serializers.PositionIncrease
         ).parse(
-            *self._m.post(
+            *self._write(
                 "auth/w/position/increase",
                 body={"symbol": symbol, "amount": amount},
             )
@@ -751,26 +833,30 @@ class RestAuthEndpoints(Interface):
         }
 
         return _Notification[FundingOffer](serializers.FundingOffer).parse(
-            *self._m.post("auth/w/funding/offer/submit", body=body)
+            *self._write("auth/w/funding/offer/submit", body=body)
         )
 
     def cancel_funding_offer(self, id: int) -> Notification[FundingOffer]:
         return _Notification[FundingOffer](serializers.FundingOffer).parse(
-            *self._m.post("auth/w/funding/offer/cancel", body={"id": id})
+            *self._write(
+                "auth/w/funding/offer/cancel", body={"id": id}, cancel=True
+            )
         )
 
     def cancel_all_funding_offers(
         self, currency: str
     ) -> Notification[Literal[None]]:
         return _Notification[Literal[None]](None).parse(
-            *self._m.post(
-                "auth/w/funding/offer/cancel/all", body={"currency": currency}
+            *self._write(
+                "auth/w/funding/offer/cancel/all",
+                body={"currency": currency},
+                cancel=True,
             )
         )
 
     def submit_funding_close(self, id: int) -> Notification[Literal[None]]:
         return _Notification[Literal[None]](None).parse(
-            *self._m.post("auth/w/funding/close", body={"id": id})
+            *self._write("auth/w/funding/close", body={"id": id})
         )
 
     def toggle_auto_renew(
@@ -794,7 +880,7 @@ class RestAuthEndpoints(Interface):
 
         return _Notification[FundingAutoRenew](
             serializers.FundingAutoRenew
-        ).parse(*self._m.post("auth/w/funding/auto", body=body))
+        ).parse(*self._write("auth/w/funding/auto", body=body))
 
     def toggle_keep_funding(
         self,
@@ -804,7 +890,7 @@ class RestAuthEndpoints(Interface):
         changes: dict[int, Literal[1, 2]] | None = None,
     ) -> Notification[Literal[None]]:
         return _Notification[Literal[None]](None).parse(
-            *self._m.post(
+            *self._write(
                 "auth/w/funding/keep",
                 body={"type": type, "id": ids, "changes": changes},
             )
@@ -943,7 +1029,7 @@ class RestAuthEndpoints(Interface):
         }
 
         return _Notification[Transfer](serializers.Transfer).parse(
-            *self._m.post("auth/w/transfer", body=body)
+            *self._write("auth/w/transfer", body=body)
         )
 
     def submit_wallet_withdrawal(
@@ -998,14 +1084,14 @@ class RestAuthEndpoints(Interface):
         body.update({k: v for k, v in optional.items() if v is not None})
 
         return _Notification[Withdrawal](serializers.Withdrawal).parse(
-            *self._m.post("auth/w/withdraw", body=body)
+            *self._write("auth/w/withdraw", body=body)
         )
 
     def get_deposit_address(
         self, wallet: str, method: str, op_renew: bool = False
     ) -> Notification[DepositAddress]:
         return _Notification[DepositAddress](serializers.DepositAddress).parse(
-            *self._m.post(
+            *self._write(
                 "auth/w/deposit/address",
                 body={"wallet": wallet, "method": method, "op_renew": op_renew},
             )

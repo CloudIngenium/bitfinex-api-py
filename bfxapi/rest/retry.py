@@ -34,6 +34,7 @@ from bfxapi.rest.exceptions import (
     NetworkError,
     NonceError,
     RateLimitError,
+    RefusedWriteError,
     RequestParameterError,
     UnexpectedApiError,
 )
@@ -52,12 +53,33 @@ _ALWAYS_RETRYABLE = (RateLimitError, NonceError)
 _NEVER_RETRYABLE = (
     InvalidCredentialError,
     InsufficientFundsError,
+    RefusedWriteError,
     RequestParameterError,
     UnexpectedApiError,
 )
 
 # Raised before a connection existed, so nothing was sent.
 _NEVER_CONNECTED = (ConnectionRefusedError, requests.exceptions.ConnectTimeout)
+
+
+def _refused_write_in_chain(error: BaseException) -> bool:
+    """True when ``error``, or an exception it was raised from or while
+    handling (``__cause__`` / ``__context__``), is a `RefusedWriteError`:
+    Bitfinex answered and refused, so a caller's wrapper exception must not
+    turn that into a retry."""
+    seen: set[int] = set()
+    pending: list[BaseException] = [error]
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, RefusedWriteError):
+            return True
+        for linked in (current.__cause__, current.__context__):
+            if linked is not None:
+                pending.append(linked)
+    return False
 
 
 def is_retryable(error: BaseException, *, idempotent: bool = False) -> bool:
@@ -69,6 +91,8 @@ def is_retryable(error: BaseException, *, idempotent: bool = False) -> bool:
             caller deduplicates). Only then is an outcome-unknown error
             retried, and only then does a message keyword count.
     """
+    if _refused_write_in_chain(error):
+        return False
     if isinstance(error, _ALWAYS_RETRYABLE):
         return True
     if isinstance(error, NetworkError):
