@@ -216,7 +216,19 @@ class _Serializer(Generic[T]):
 
         # Labels that share a MONETARY_FIELDS name but are not money in this
         # payload (e.g. a user setting's "value"): kept as received.
+        if isinstance(raw_fields, str):
+            raise TypeError(
+                f"{name} -> raw_fields must be an iterable of labels, "
+                f"not a string ({raw_fields!r})."
+            )
+
         self.__raw_fields = frozenset(raw_fields)
+
+        unknown = self.__raw_fields - set(labels)
+        if unknown:
+            raise ValueError(
+                f"{name} -> raw_fields names unknown labels: {sorted(unknown)}"
+            )
 
     def _serialize(self, *args: Any) -> Iterable[tuple[str, Any]]:
         if self.__flat:
@@ -276,9 +288,15 @@ class _RecursiveSerializer(_Serializer[T], Generic[T]):
         serializers: dict[str, _Serializer[Any]],
         flat: bool = False,
         optional_tail: int = 0,
+        raw_fields: Iterable[str] = (),
     ) -> None:
         super().__init__(
-            name, klass, labels, flat=flat, optional_tail=optional_tail
+            name,
+            klass,
+            labels,
+            flat=flat,
+            optional_tail=optional_tail,
+            raw_fields=raw_fields,
         )
 
         self.serializers = serializers
@@ -325,6 +343,7 @@ def generate_recursive_serializer(
     serializers: dict[str, _Serializer[Any]],
     flat: bool = False,
     optional_tail: int = 0,
+    raw_fields: Iterable[str] = (),
 ) -> _RecursiveSerializer[T]:
     return _RecursiveSerializer[T](
         name,
@@ -333,4 +352,5 @@ def generate_recursive_serializer(
         serializers=serializers,
         flat=flat,
         optional_tail=optional_tail,
+        raw_fields=raw_fields,
     )

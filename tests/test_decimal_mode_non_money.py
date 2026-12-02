@@ -13,7 +13,11 @@ import pytest
 
 from bfxapi import Client
 from bfxapi.types import dataclasses, serializers
-from bfxapi.types.labeler import decimal_mode_scope, generate_labeler_serializer
+from bfxapi.types.labeler import (
+    decimal_mode_scope,
+    generate_labeler_serializer,
+    generate_recursive_serializer,
+)
 
 
 @pytest.fixture
@@ -93,3 +97,35 @@ class TestMoneyValueStillDecimal:
         with decimal_mode_scope(False):
             result = serializers.Statistic.parse(1700000000000, 1234.5)
         assert isinstance(result.value, float)
+
+
+class TestRawFieldsValidation:
+    def test_plain_string_is_rejected(self):
+        with pytest.raises(TypeError, match="not a string"):
+            generate_labeler_serializer(
+                name="UserSetting",
+                klass=dataclasses.UserSetting,
+                labels=["key", "value"],
+                raw_fields="value",
+            )
+
+    def test_unknown_label_is_rejected(self):
+        with pytest.raises(ValueError, match="unknown labels"):
+            generate_labeler_serializer(
+                name="UserSetting",
+                klass=dataclasses.UserSetting,
+                labels=["key", "value"],
+                raw_fields=["valeu"],
+            )
+
+    def test_recursive_serializer_honours_raw_fields(self, decimal_on):
+        s = generate_recursive_serializer(
+            name="UserSetting",
+            klass=dataclasses.UserSetting,
+            labels=["key", "value"],
+            serializers={},
+            raw_fields=["value"],
+        )
+        out = s.parse("api:x", 3)
+        assert out.value == 3
+        assert type(out.value) is int
