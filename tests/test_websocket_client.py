@@ -425,6 +425,23 @@ class TestMessageLoop:
         assert len(updates) == 1
         assert (updates[0][1].aum, updates[0][1].aum_net) == (1.5, 2.5)
 
+    async def test_auth_channel_heartbeat_emits_heartbeat_with_no_subscription(
+        self, connect_each
+    ):
+        """bitfinexcom/bitfinex-api-py#252: the account channel's
+        `[0, "hb"]` reaches an opt-in `heartbeat` listener as `None` (the
+        account channel has no subscription), and nothing else."""
+        connect_each(lambda: FakeWebSocket(incoming=[json.dumps([0, "hb"])]))
+        client, captured = make_client()
+        client.on("heartbeat", partial(_capture, captured, "heartbeat"))
+
+        await client.start()
+
+        assert [e for e in captured if e[0] == "heartbeat"] == [
+            ("heartbeat", None)
+        ]
+        assert [e for e in captured if e[0] == "balance_update"] == []
+
     async def test_auth_channel_heartbeat_is_ignored(self, connect_each):
         connect_each(lambda: FakeWebSocket(incoming=[json.dumps([0, "hb"])]))
         client, captured = make_client()

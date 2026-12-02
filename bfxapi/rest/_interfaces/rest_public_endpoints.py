@@ -3,6 +3,7 @@ from typing import Any, Literal, cast
 
 from bfxapi._utils.json_encoder import _NonFiniteNumber, _plain_decimal
 from bfxapi.rest._interface import Interface
+from bfxapi.rest._limits import clamp_limit
 from bfxapi.rest.exceptions import NonFiniteNumberError
 from bfxapi.types import (
     Candle,
@@ -27,6 +28,10 @@ from bfxapi.types import (
     TradingPairTrade,
     serializers,
 )
+
+# Number of price points a book reply may hold: docs.bitfinex.com/reference/
+# rest-public-book lists "1", "25", "100", "250" (read 2026-12-02).
+_BookLength = Literal[1, 25, 100, 250]
 
 
 def _candle_key(
@@ -204,7 +209,7 @@ class RestPublicEndpoints(Interface):
                     "symbols": ",".join(symbols),
                     "start": start,
                     "end": end,
-                    "limit": limit,
+                    "limit": clamp_limit("get_tickers_history", limit),
                 },
             )
         ]
@@ -218,7 +223,12 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         sort: int | None = None,
     ) -> list[TradingPairTrade]:
-        params = {"limit": limit, "start": start, "end": end, "sort": sort}
+        params = {
+            "limit": clamp_limit("get_t_trades", limit),
+            "start": start,
+            "end": end,
+            "sort": sort,
+        }
         data = self._m.get(f"trades/{pair}/hist", params=params)
         return [
             serializers.TradingPairTrade.parse(*sub_data) for sub_data in data
@@ -233,7 +243,12 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         sort: int | None = None,
     ) -> list[FundingCurrencyTrade]:
-        params = {"limit": limit, "start": start, "end": end, "sort": sort}
+        params = {
+            "limit": clamp_limit("get_f_trades", limit),
+            "start": start,
+            "end": end,
+            "sort": sort,
+        }
         data = self._m.get(f"trades/{currency}/hist", params=params)
         return [
             serializers.FundingCurrencyTrade.parse(*sub_data)
@@ -245,7 +260,7 @@ class RestPublicEndpoints(Interface):
         pair: str,
         precision: Literal["P0", "P1", "P2", "P3", "P4"],
         *,
-        len: Literal[1, 25, 100] | None = None,
+        len: _BookLength | None = None,
     ) -> list[TradingPairBook]:
         return [
             serializers.TradingPairBook.parse(*sub_data)
@@ -259,7 +274,7 @@ class RestPublicEndpoints(Interface):
         currency: str,
         precision: Literal["P0", "P1", "P2", "P3", "P4"],
         *,
-        len: Literal[1, 25, 100] | None = None,
+        len: _BookLength | None = None,
     ) -> list[FundingCurrencyBook]:
         return [
             serializers.FundingCurrencyBook.parse(*sub_data)
@@ -269,7 +284,7 @@ class RestPublicEndpoints(Interface):
         ]
 
     def get_t_raw_book(
-        self, pair: str, *, len: Literal[1, 25, 100] | None = None
+        self, pair: str, *, len: _BookLength | None = None
     ) -> list[TradingPairRawBook]:
         return [
             serializers.TradingPairRawBook.parse(*sub_data)
@@ -277,7 +292,7 @@ class RestPublicEndpoints(Interface):
         ]
 
     def get_f_raw_book(
-        self, currency: str, *, len: Literal[1, 25, 100] | None = None
+        self, currency: str, *, len: _BookLength | None = None
     ) -> list[FundingCurrencyRawBook]:
         return [
             serializers.FundingCurrencyRawBook.parse(*sub_data)
@@ -295,6 +310,7 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> list[Statistic]:
+        limit = clamp_limit("get_stats_hist", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
         data = self._m.get(f"stats1/{resource}/hist", params=params)
         return [serializers.Statistic.parse(*sub_data) for sub_data in data]
@@ -308,6 +324,7 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> Statistic:
+        limit = clamp_limit("get_stats_last", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
         data = self._m.get(f"stats1/{resource}/last", params=params)
         return serializers.Statistic.parse(*data)
@@ -338,6 +355,7 @@ class RestPublicEndpoints(Interface):
         key = _candle_key(
             tf, symbol, period, aggregation, period_start, period_end
         )
+        limit = clamp_limit("get_candles_hist", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
         data = self._m.get(f"candles/{key}/hist", params=params)
         return [serializers.Candle.parse(*sub_data) for sub_data in data]
@@ -361,6 +379,7 @@ class RestPublicEndpoints(Interface):
         key = _candle_key(
             tf, symbol, period, aggregation, period_start, period_end
         )
+        limit = clamp_limit("get_candles_last", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
         data = self._m.get(f"candles/{key}/last", params=params)
         return serializers.Candle.parse(*data)
@@ -390,6 +409,7 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> list[DerivativesStatus]:
+        limit = clamp_limit("get_derivatives_status_history", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
         data = self._m.get(f"status/deriv/{key}/hist", params=params)
         return [
@@ -404,6 +424,7 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> list[Liquidation]:
+        limit = clamp_limit("get_liquidations", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
         data = self._m.get("liquidations/hist", params=params)
         # Each row wraps a list of liquidations; keep every entry.
@@ -436,6 +457,7 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> list[Leaderboard]:
+        limit = clamp_limit("get_leaderboards_hist", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
         data = self._m.get(f"rankings/{resource}/hist", params=params)
         return [serializers.Leaderboard.parse(*sub_data) for sub_data in data]
@@ -449,6 +471,7 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> Leaderboard:
+        limit = clamp_limit("get_leaderboards_last", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
         data = self._m.get(f"rankings/{resource}/last", params=params)
         return serializers.Leaderboard.parse(*data)
@@ -461,6 +484,7 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> list[FundingStatistic]:
+        limit = clamp_limit("get_funding_stats", limit)
         params = {"start": start, "end": end, "limit": limit}
         data = self._m.get(f"funding/stats/{symbol}/hist", params=params)
         return [

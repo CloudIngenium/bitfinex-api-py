@@ -265,6 +265,24 @@ The same can be done without using decorators:
 bfx.wss.on("candles_update", callback=on_candles_update)
 ```
 
+### Heartbeats
+
+Bitfinex sends `[CHANNEL_ID, "hb"]` on every channel every 15 seconds ([docs, "Heartbeating"](https://docs.bitfinex.com/docs/ws-general)). \
+The client emits each one as the `heartbeat` event, so an application can watch the liveness of a channel. \
+The listener receives the channel's subscription, or `None` for the account channel (channel 0). \
+Heartbeats never reach the other events, and registering no listener changes nothing:
+```python
+@bfx.wss.on("heartbeat")
+def on_heartbeat(sub: subscriptions.Subscription | None):
+    print("account channel alive" if sub is None else f"{sub['sub_id']} alive")
+```
+
+## REST `limit` maxima
+
+A REST reader that takes `limit` lowers a value above the maximum its docs page states (e.g. 2500 for `get_ledgers`, 10000 for `get_t_trades`) to that maximum. \
+The first time this happens for a method, the client issues a `bfxapi.rest.exceptions.LimitClampedWarning` that names the docs page; filter it with the `warnings` module. \
+A value that is not a finite number is sent unchanged.
+
 # Advanced features
 
 ## Using custom notifications

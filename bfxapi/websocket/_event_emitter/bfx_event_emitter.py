@@ -38,6 +38,11 @@ _COMMON = [
     # Bitfinex info 20060 / 20061: pause activity until maintenance ends.
     "maintenance_start",
     "maintenance_end",
+    # A channel heartbeat `[chanId, "hb"]`, which Bitfinex sends every 15 s
+    # (docs.bitfinex.com/docs/ws-general, "Heartbeating"). Opt-in: the
+    # listener gets the channel's subscription, or None for the account
+    # channel (chanId 0).
+    "heartbeat",
     "t_ticker_update",
     "f_ticker_update",
     "t_trade_execution",

@@ -91,6 +91,19 @@ class TestBfxEventEmitter:
     def test_events_list_not_empty(self):
         assert len(BfxEventEmitter._EVENTS) > 0
 
+    def test_heartbeat_is_a_common_event(self):
+        """Every heartbeat is delivered, not deduplicated per connection
+        or per subscription (bitfinexcom/bitfinex-api-py#252)."""
+        ee = BfxEventEmitter(loop=None)
+        calls = []
+        ee.on("heartbeat", lambda sub: calls.append(sub))
+
+        ee.emit("heartbeat", {"sub_id": "a"})
+        ee.emit("heartbeat", {"sub_id": "a"})
+        ee.emit("heartbeat", None)
+
+        assert calls == [{"sub_id": "a"}, {"sub_id": "a"}, None]
+
     def test_on_returns_handler(self):
         ee = BfxEventEmitter(loop=None)
 

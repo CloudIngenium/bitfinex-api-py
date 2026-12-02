@@ -693,12 +693,13 @@ class BfxWebSocketClient(Connection):
 
                         self._authentication = True
 
-                if (
-                    isinstance(message, list)
-                    and message[0] == 0
-                    and message[1] != Connection._HEARTBEAT
-                ):
-                    self.__handler.handle(message[1], message[2])
+                if isinstance(message, list) and message[0] == 0:
+                    if message[1] == Connection._HEARTBEAT:
+                        # The account channel has no subscription: the
+                        # opt-in listener (upstream issue #252) gets None.
+                        self.__event_emitter.emit("heartbeat", None)
+                    else:
+                        self.__handler.handle(message[1], message[2])
 
     async def __new_bucket(self, timeout: float) -> BfxWebSocketBucket:
         bucket = BfxWebSocketBucket(

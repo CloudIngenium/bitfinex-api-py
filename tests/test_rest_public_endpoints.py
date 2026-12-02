@@ -1,3 +1,4 @@
+from typing import get_args, get_type_hints
 from unittest.mock import MagicMock
 
 import pytest
@@ -28,6 +29,7 @@ from bfxapi.types import (
     TradingPairTicker,
     TradingPairTrade,
 )
+from bfxapi.websocket.subscriptions import Book
 
 
 def _make_endpoint() -> tuple[RestPublicEndpoints, MagicMock]:
@@ -814,6 +816,33 @@ class TestMarketAveragePrice:
             params={"symbol": "fUSD", "amount": "1000", "period": "30"},
         )
         assert isinstance(result, FundingMarketAveragePrice)
+
+
+class TestBookLength:
+    """docs.bitfinex.com/reference/rest-public-book: ``len`` is one of 1,
+    25, 100, 250 (read 2026-12-02); the WS book subscription already allows
+    the same four."""
+
+    @pytest.mark.parametrize(
+        "method",
+        ["get_t_book", "get_f_book", "get_t_raw_book", "get_f_raw_book"],
+    )
+    def test_len_annotation_lists_every_documented_length(self, method):
+        hint = get_type_hints(getattr(RestPublicEndpoints, method))["len"]
+        (literal, _none) = get_args(hint)
+        assert set(get_args(literal)) == {1, 25, 100, 250}
+
+    def test_len_250_is_sent(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.get.return_value = []
+        ep.get_t_book("tBTCUSD", "P0", len=250)
+        mock_m.get.assert_called_once_with(
+            "book/tBTCUSD/P0", params={"len": 250}
+        )
+
+    def test_websocket_book_subscription_lists_the_same_lengths(self):
+        hint = get_type_hints(Book)["len"]
+        assert set(get_args(hint)) == {"1", "25", "100", "250"}
 
 
 class TestFxRate:
