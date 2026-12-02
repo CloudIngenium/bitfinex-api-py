@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, cast, get_args
 
@@ -7,7 +7,11 @@ from bfxapi._utils.json_encoder import (
     _plain_decimal,
     _PlainJSON,
 )
-from bfxapi._utils.order_multi import OrderMultiOp, order_multi_ops
+from bfxapi._utils.order_multi import (
+    ORDER_MULTI_CANCEL_OPS,
+    OrderMultiOp,
+    order_multi_ops,
+)
 from bfxapi.rest._interface import Interface
 from bfxapi.rest._limits import clamp_limit
 from bfxapi.rest.exceptions import (
@@ -140,9 +144,6 @@ RefusedWrites = Literal["raise", "raise_except_cancel", "return"]
 DEFAULT_REFUSED_WRITES: RefusedWrites = "raise_except_cancel"
 
 _REFUSED_WRITES_MODES: frozenset[str] = frozenset(get_args(RefusedWrites))
-
-# Order multi-ops that only cancel: a batch of these alone is a cancel.
-_ORDER_MULTI_CANCEL_OPS: frozenset[str] = frozenset({"oc", "oc_multi"})
 
 
 class RestAuthEndpoints(Interface):
@@ -520,7 +521,7 @@ class RestAuthEndpoints(Interface):
         )
 
     def submit_order_multi(
-        self, ops: list[tuple[OrderMultiOp, dict[str, Any]]]
+        self, ops: Sequence[tuple[OrderMultiOp, Mapping[str, Any]]]
     ) -> Notification[list[Notification[list[Order]]]]:
         """Send 1 to 75 order operations in one request.
 
@@ -535,13 +536,14 @@ class RestAuthEndpoints(Interface):
         own STATUS stays the caller's to check. A batch of only ``oc`` /
         ``oc_multi`` ops counts as a cancel for ``refused_writes``.
         """
-        body = {"ops": order_multi_ops("submit_order_multi", ops)}
+        wire_ops = order_multi_ops("submit_order_multi", ops)
+        body = {"ops": wire_ops}
 
         notification = _Notification[list[Any]](None).parse(
             *self._write(
                 "auth/w/order/multi",
                 body=body,
-                cancel=all(name in _ORDER_MULTI_CANCEL_OPS for name, _ in ops),
+                cancel=all(op[0] in ORDER_MULTI_CANCEL_OPS for op in wire_ops),
             )
         )
 

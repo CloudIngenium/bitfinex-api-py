@@ -1,4 +1,4 @@
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
@@ -105,7 +105,7 @@ class BfxWebSocketInputs:
         )
 
     async def submit_order_multi(
-        self, ops: list[tuple[OrderMultiOp, dict[str, Any]]]
+        self, ops: Sequence[tuple[OrderMultiOp, Mapping[str, Any]]]
     ) -> None:
         """Send 1 to 75 order operations as one ``ox_multi`` input.
 
