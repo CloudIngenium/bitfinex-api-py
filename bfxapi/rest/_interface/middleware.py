@@ -331,7 +331,14 @@ class Middleware:
         try:
             decoder = _RawKeysJSONDecoder if raw_keys else JSONDecoder
             data = response.json(cls=decoder, **self.__decode_options)
-        except requests.exceptions.JSONDecodeError as e:
+        except json.JSONDecodeError as e:
+            # The stdlib class, not requests'. Our decoders subclass the
+            # stdlib one, so it raises json.JSONDecodeError. requests wraps
+            # it in its own JSONDecodeError only when requests decodes with
+            # the stdlib; with simplejson importable, requests catches only
+            # simplejson's error and lets ours through bare (G25). Without
+            # simplejson, requests' error is a json.JSONDecodeError too.
+            # Not ValueError: a FinancialDecodeError must stay unwrapped.
             # A 4xx without a JSON body was refused before it was applied;
             # anything else on a write may have been applied.
             refused = status is not None and 400 <= status < 500

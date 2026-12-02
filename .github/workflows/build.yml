@@ -85,6 +85,16 @@ jobs:
         run: python -m pytest tests/ -v
       - name: Run mypy
         run: mypy bfxapi/
+      # requests decodes with simplejson whenever it is importable, and then
+      # wraps only simplejson's JSONDecodeError. A user with simplejson in
+      # the env got a bare json.JSONDecodeError for a non-JSON body instead
+      # of InvalidResponseError (G25), while this job, without simplejson,
+      # stayed green. Last step: it changes the env the steps above used.
+      - name: Run tests with simplejson installed
+        run: |
+          uv pip install --python "$GITHUB_WORKSPACE/.venv/bin/python" simplejson==4.3.0
+          python -c "import requests.compat as c; assert c.has_simplejson"
+          python -m pytest tests/ -q --no-cov
 
   # Python 3.15, experimental and NON-BLOCKING: evidence for moving BfxLendingBot
   # to 3.15 (its plan wants this leg green 7 days in a row). It is its own job,
