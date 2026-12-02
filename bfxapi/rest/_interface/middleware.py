@@ -20,12 +20,14 @@ from bfxapi._utils.nonce import NonceProvider, next_nonce, resolve_nonce
 from bfxapi.exceptions import InvalidCredentialError
 from bfxapi.rest.exceptions import (
     ApiRateLimitError,
+    AuthenticationError,
     GenericError,
     InsufficientFundsError,
     InvalidResponseError,
     NetworkError,
     NonceError,
     NonFiniteNumberError,
+    NotFoundError,
     RateLimitError,
     RequestParameterError,
     UnexpectedApiError,
@@ -113,8 +115,18 @@ class _Error(IntEnum):
     ERR_RATE_LIMIT = 10010
     ERR_PARAMS = 10020
     ERR_AUTH_FAIL = 10100
+    ERR_AUTH_PAYLOAD = 10111
+    ERR_AUTH_SIG = 10112
+    ERR_AUTH_HMAC = 10113
     ERR_NONCE_SMALL = 10114
     ERR_RATE_LIMIT_11010 = 11010
+
+
+# Raised as AuthenticationError. 10100 keeps InvalidCredentialError and
+# 10114 NonceError (an AuthenticationError), as before.
+_AUTH_CODES = frozenset(
+    {_Error.ERR_AUTH_PAYLOAD, _Error.ERR_AUTH_SIG, _Error.ERR_AUTH_HMAC}
+)
 
 
 # A POST to one of these paths changes state on Bitfinex (orders, offers,
@@ -324,7 +336,9 @@ class Middleware:
             # anything else on a write may have been applied.
             refused = status is not None and 400 <= status < 500
             unknown = write and not refused
-            raise InvalidResponseError(
+            # Bitfinex answers an unknown path with an HTML 404 page.
+            invalid = NotFoundError if status == 404 else InvalidResponseError
+            raise invalid(
                 e.msg,
                 e.doc,
                 e.pos,
@@ -410,6 +424,9 @@ class Middleware:
                 retry_after_ms=self.__rate_limit_delay_ms(),
                 **ctx,
             )
+
+        if code in _AUTH_CODES or status in (401, 403):
+            raise AuthenticationError(unexpected, **ctx)
 
         raise UnexpectedApiError(unexpected, **ctx)
 

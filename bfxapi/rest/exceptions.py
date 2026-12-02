@@ -4,7 +4,8 @@ Compatibility contract: every class added here subclasses the class (or
 builtin) that the same failure raised before, so an existing `except`
 clause keeps catching it. `UnexpectedApiError` is still a `RuntimeError`,
 `InvalidResponseError` is still a `requests.exceptions.JSONDecodeError`,
-and `NonFiniteNumberError` is both a `RequestParameterError` and a
+`AuthenticationError` is still an `UnexpectedApiError`, `NotFoundError` is
+still an `InvalidResponseError`, and `NonFiniteNumberError` is both a `RequestParameterError` and a
 `ValueError`.
 
 The one deliberate exception is `RefusedWriteError`: the same failure (a
@@ -192,6 +193,18 @@ class InvalidResponseError(NetworkError, requests.exceptions.JSONDecodeError):
         self._set_transport_state(retryable, outcome_unknown, retry_after_ms)
 
 
+class NotFoundError(InvalidResponseError):
+    """HTTP 404 with a body that is not JSON: Bitfinex answers an unknown
+    path with an HTML error page. Usually a wrong or retired endpoint.
+
+    Still the `InvalidResponseError` this reply raised before, with the
+    same message, attributes and transport state (a 4xx was refused, so
+    its outcome is never unknown). A 404 whose body is a Bitfinex
+    ``["error", code, msg]`` reply keeps that code's class. Mirrors the
+    Node fork's ``NotFoundError``.
+    """
+
+
 class UnexpectedApiError(BfxApiError, RuntimeError):
     """Bitfinex rejected the request with an error code this client does not
     map to a narrower class. Still a `RuntimeError`, as it was before."""
@@ -199,9 +212,27 @@ class UnexpectedApiError(BfxApiError, RuntimeError):
     pass
 
 
-class NonceError(UnexpectedApiError):
+class AuthenticationError(UnexpectedApiError):
+    """Bitfinex rejected the request's authentication: error 10111
+    (``ERR_AUTH_PAYLOAD``), 10112 (``ERR_AUTH_SIG``), 10113
+    (``ERR_AUTH_HMAC``), 10114 (``ERR_AUTH_NONCE``, as `NonceError`), or
+    an error code this client does not otherwise map, at HTTP 401 or 403.
+
+    Still the `UnexpectedApiError` (a `RuntimeError`) these replies raised
+    before. Never `retryable`, except `NonceError`. Error 10100
+    (``apikey: invalid``) still raises
+    `bfxapi.exceptions.InvalidCredentialError`, as before; catch
+    ``(InvalidCredentialError, AuthenticationError)`` for every auth
+    failure. Mirrors the Node fork's ``AuthenticationError``.
+    """
+
+    retryable: bool = False
+
+
+class NonceError(AuthenticationError):
     """Error 10114 (`nonce: small`). Bitfinex rejected the request before
-    applying it, so sending it again with a fresh nonce is safe."""
+    applying it, so sending it again with a fresh nonce is safe. An
+    `AuthenticationError` (and so an `UnexpectedApiError`)."""
 
     retryable: bool = True
 

@@ -702,6 +702,33 @@ class RestAuthEndpoints(Interface):
             )
         )
 
+    def update_position_funding_type(
+        self, symbol: str, type: Literal[0, 1]
+    ) -> Notification[Literal[None]]:
+        """Switch the funding of ``symbol``'s margin position between daily
+        (``type=0``) and term (``type=1``) funding.
+
+        A write: answers a ``puft-req`` notification with no DATA, and
+        raises `RefusedWriteError` when Bitfinex refuses it. ``type`` must
+        be the int 0 or 1 (not a bool), checked before anything is sent.
+        https://docs.bitfinex.com/reference/update-position-funding-type
+        """
+        value: object = type
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value not in (0, 1)
+        ):
+            raise ValueError(
+                f"type must be 0 (daily) or 1 (term), got {value!r}"
+            )
+        return _Notification[Literal[None]](None).parse(
+            *self._write(
+                "auth/w/position/update/funding/type",
+                body={"symbol": symbol, "type": type},
+            )
+        )
+
     def get_increase_position_info(
         self, symbol: str, amount: str | float | Decimal
     ) -> PositionIncreaseInfo:
