@@ -28,6 +28,7 @@ from bfxapi.rest.exceptions import (
     InvalidResponseError,
     NetworkError,
     NonceError,
+    NotFoundError,
     RateLimitError,
     RequestParameterError,
     UnexpectedApiError,
@@ -375,6 +376,64 @@ class TestNonJsonBody:
         assert not isinstance(info.value, NetworkError)
 
 
+class _SimplejsonLikeDecodeError(ValueError):
+    """Stands in for simplejson.JSONDecodeError: a ValueError that is not
+    a json.JSONDecodeError."""
+
+
+class TestRequestsDecodingWithSimplejson:
+    """G25: with simplejson importable, requests' Response.json() catches
+    only simplejson's JSONDecodeError. Our decoders subclass the stdlib one,
+    so their json.JSONDecodeError used to escape unwrapped instead of the
+    typed error. Patching the class requests.models catches reproduces that
+    without simplejson installed, whatever the requests version."""
+
+    @pytest.fixture(autouse=True)
+    def _simplejson_requests(self, monkeypatch):
+        import requests.models
+
+        from bfxapi._utils.json_decoder import JSONDecoder
+
+        monkeypatch.setattr(
+            requests.models, "JSONDecodeError", _SimplejsonLikeDecodeError
+        )
+        # The premise: requests now lets the stdlib error through bare.
+        with pytest.raises(json.JSONDecodeError) as bare:
+            _response(502, "<html>").json(cls=JSONDecoder)
+        assert not isinstance(bare.value, requests.exceptions.JSONDecodeError)
+
+    @pytest.mark.parametrize("body", ["<html>", ""])
+    def test_a_read_raises_the_typed_error(self, body):
+        err = _raised(_get, body, status=502)
+        assert isinstance(err, InvalidResponseError)
+        assert isinstance(err, json.JSONDecodeError)
+        assert isinstance(err, requests.exceptions.JSONDecodeError)
+        assert err.retryable is True
+        assert err.doc == body
+        assert err.status_code == 502
+
+    def test_a_write_is_ambiguous(self):
+        err = _raised(_post, "<html>", status=502)
+        assert isinstance(err, InvalidResponseError)
+        assert err.outcome_unknown is True
+
+    def test_an_html_404_is_not_found(self):
+        err = _raised(_get, "<html>404</html>", status=404)
+        assert isinstance(err, NotFoundError)
+
+    def test_a_financial_decode_error_is_still_not_wrapped(self):
+        from bfxapi._utils.financial_json import FinancialDecodeError
+
+        with patch(GET) as g:
+            g.return_value = _response(200, "[NaN]")
+            m = Middleware(
+                "https://api.example.com", lossless_financial_decode=True
+            )
+            with pytest.raises(FinancialDecodeError) as info:
+                m.get("platform/status")
+        assert not isinstance(info.value, NetworkError)
+
+
 # --------------------------------------------------------------------------
 # 5. Other requests exceptions
 # --------------------------------------------------------------------------
@@ -589,3 +648,41 @@ def test_the_old_except_clause_still_catches_it(
         assert isinstance(e, BfxBaseException)
     else:  # pragma: no cover - the call must raise
         pytest.fail(f"{scenario} did not raise")
+
+
+@pytest.mark.parametrize(
+    "klass, status, unknown",
+    [
+        (InvalidResponseError, 502, False),
+        (InvalidResponseError, 502, True),
+        (NotFoundError, 404, False),
+    ],
+)
+def test_invalid_response_errors_rebuild_from_their_reduce(
+    klass, status, unknown
+):
+    # copy.copy rebuilds through __reduce_ex__, the same path a
+    # multiprocessing hop takes; under simplejson the inherited reduce
+    # replayed four args into a three-arg constructor.
+    import copy
+
+    err = klass(
+        "Expecting value",
+        "<html>",
+        0,
+        retryable=not unknown,
+        outcome_unknown=unknown,
+        retry_after_ms=1500,
+        status_code=status,
+        response=_response(status, "<html>"),
+    )
+    back = copy.copy(err)
+    assert type(back) is klass
+    assert (back.msg, back.doc, back.pos) == ("Expecting value", "<html>", 0)
+    assert back.status_code == status
+    assert back.retryable is err.retryable
+    assert back.outcome_unknown is err.outcome_unknown
+    assert back.retry_after_ms == err.retry_after_ms
+    assert back.raw == "<html>"
+    assert str(back) == str(err)
+    assert getattr(back, "response", None) is None

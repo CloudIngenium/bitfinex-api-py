@@ -14,6 +14,7 @@ before, so raising it is a breaking change. The ``refused_writes`` option of
 `bfxapi.Client` (``"return"``) restores the old behaviour.
 """
 
+import json
 import re
 from typing import Any
 
@@ -164,12 +165,17 @@ class UnexpectedReplyError(BfxApiError, ValueError):
     """
 
 
-class InvalidResponseError(NetworkError, requests.exceptions.JSONDecodeError):
+class InvalidResponseError(
+    NetworkError, requests.exceptions.JSONDecodeError, json.JSONDecodeError
+):
     """The reply body is not JSON (a proxy's HTML error page, an empty body).
 
     Still a `requests.exceptions.JSONDecodeError` (so also a `ValueError`,
     a `json.JSONDecodeError` and a `requests.RequestException`), which is
     what `response.json()` raised here before, with the same message.
+
+    `json.JSONDecodeError` is a base of its own: with simplejson installed,
+    requests' JSONDecodeError derives from simplejson's instead (G25).
     """
 
     def __init__(
@@ -191,6 +197,19 @@ class InvalidResponseError(NetworkError, requests.exceptions.JSONDecodeError):
         self.raw = doc
         self.status_code = status_code
         self._set_transport_state(retryable, outcome_unknown, retry_after_ms)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # The inherited reduce replays the decode error's own args, which
+        # under simplejson are (msg, doc, pos, end): one too many for this
+        # constructor. Rebuild from (msg, doc, pos) and restore the
+        # transport state; the live HTTP request/response are not carried
+        # across a process boundary.
+        state = {
+            k: v
+            for k, v in self.__dict__.items()
+            if k not in ("request", "response")
+        }
+        return (type(self), (self.msg, self.doc, self.pos), state)
 
 
 class NotFoundError(InvalidResponseError):
