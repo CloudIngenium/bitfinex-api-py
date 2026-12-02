@@ -203,6 +203,7 @@ class _Serializer(Generic[T]):
         *,
         flat: bool = False,
         optional_tail: int = 0,
+        raw_fields: Iterable[str] = (),
     ) -> None:
         self.name, self.klass, self.__labels, self.__flat = (
             name,
@@ -212,6 +213,22 @@ class _Serializer(Generic[T]):
         )
 
         self.__optional_tail = optional_tail
+
+        # Labels that share a MONETARY_FIELDS name but are not money in this
+        # payload (e.g. a user setting's "value"): kept as received.
+        if isinstance(raw_fields, str):
+            raise TypeError(
+                f"{name} -> raw_fields must be an iterable of labels, "
+                f"not a string ({raw_fields!r})."
+            )
+
+        self.__raw_fields = frozenset(raw_fields)
+
+        unknown = self.__raw_fields - set(labels)
+        if unknown:
+            raise ValueError(
+                f"{name} -> raw_fields names unknown labels: {sorted(unknown)}"
+            )
 
     def _serialize(self, *args: Any) -> Iterable[tuple[str, Any]]:
         if self.__flat:
@@ -233,10 +250,13 @@ class _Serializer(Generic[T]):
         for index, label in enumerate(self.__labels):
             if label != "_PLACEHOLDER":
                 value = args[index] if index < len(args) else None
+                # bool is an int subclass: Decimal(str(True)) would raise.
                 if (
                     decimal
                     and label in MONETARY_FIELDS
+                    and label not in self.__raw_fields
                     and isinstance(value, (int, float))
+                    and not isinstance(value, bool)
                 ):
                     value = Decimal(str(value))
                 yield label, value
@@ -268,9 +288,15 @@ class _RecursiveSerializer(_Serializer[T], Generic[T]):
         serializers: dict[str, _Serializer[Any]],
         flat: bool = False,
         optional_tail: int = 0,
+        raw_fields: Iterable[str] = (),
     ) -> None:
         super().__init__(
-            name, klass, labels, flat=flat, optional_tail=optional_tail
+            name,
+            klass,
+            labels,
+            flat=flat,
+            optional_tail=optional_tail,
+            raw_fields=raw_fields,
         )
 
         self.serializers = serializers
@@ -297,9 +323,15 @@ def generate_labeler_serializer(
     *,
     flat: bool = False,
     optional_tail: int = 0,
+    raw_fields: Iterable[str] = (),
 ) -> _Serializer[T]:
     return _Serializer[T](
-        name, klass, labels, flat=flat, optional_tail=optional_tail
+        name,
+        klass,
+        labels,
+        flat=flat,
+        optional_tail=optional_tail,
+        raw_fields=raw_fields,
     )
 
 
@@ -311,6 +343,7 @@ def generate_recursive_serializer(
     serializers: dict[str, _Serializer[Any]],
     flat: bool = False,
     optional_tail: int = 0,
+    raw_fields: Iterable[str] = (),
 ) -> _RecursiveSerializer[T]:
     return _RecursiveSerializer[T](
         name,
@@ -319,4 +352,5 @@ def generate_recursive_serializer(
         serializers=serializers,
         flat=flat,
         optional_tail=optional_tail,
+        raw_fields=raw_fields,
     )
