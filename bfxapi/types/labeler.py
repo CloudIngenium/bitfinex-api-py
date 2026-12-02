@@ -203,6 +203,7 @@ class _Serializer(Generic[T]):
         *,
         flat: bool = False,
         optional_tail: int = 0,
+        raw_fields: Iterable[str] = (),
     ) -> None:
         self.name, self.klass, self.__labels, self.__flat = (
             name,
@@ -212,6 +213,10 @@ class _Serializer(Generic[T]):
         )
 
         self.__optional_tail = optional_tail
+
+        # Labels that share a MONETARY_FIELDS name but are not money in this
+        # payload (e.g. a user setting's "value"): kept as received.
+        self.__raw_fields = frozenset(raw_fields)
 
     def _serialize(self, *args: Any) -> Iterable[tuple[str, Any]]:
         if self.__flat:
@@ -233,10 +238,13 @@ class _Serializer(Generic[T]):
         for index, label in enumerate(self.__labels):
             if label != "_PLACEHOLDER":
                 value = args[index] if index < len(args) else None
+                # bool is an int subclass: Decimal(str(True)) would raise.
                 if (
                     decimal
                     and label in MONETARY_FIELDS
+                    and label not in self.__raw_fields
                     and isinstance(value, (int, float))
+                    and not isinstance(value, bool)
                 ):
                     value = Decimal(str(value))
                 yield label, value
@@ -297,9 +305,15 @@ def generate_labeler_serializer(
     *,
     flat: bool = False,
     optional_tail: int = 0,
+    raw_fields: Iterable[str] = (),
 ) -> _Serializer[T]:
     return _Serializer[T](
-        name, klass, labels, flat=flat, optional_tail=optional_tail
+        name,
+        klass,
+        labels,
+        flat=flat,
+        optional_tail=optional_tail,
+        raw_fields=raw_fields,
     )
 
 

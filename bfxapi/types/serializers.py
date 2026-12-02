@@ -1008,6 +1008,8 @@ UserSetting = generate_labeler_serializer(
     name="UserSetting",
     klass=dataclasses.UserSetting,
     labels=["key", "value"],
+    # Caller-defined JSON, not money: never a Decimal in decimal mode.
+    raw_fields=["value"],
 )
 
 DepositAddressEntry = generate_labeler_serializer(
