@@ -17,6 +17,7 @@ from bfxapi.websocket._client.bfx_websocket_client import (
     BfxWebSocketClient,
     _Delay,
 )
+from bfxapi.websocket._handlers import AuthEventsHandler
 from bfxapi.websocket.exceptions import (
     ActionRequiresAuthentication,
     ConnectionNotOpen,
@@ -426,21 +427,32 @@ class TestMessageLoop:
         assert (updates[0][1].aum, updates[0][1].aum_net) == (1.5, 2.5)
 
     async def test_auth_channel_heartbeat_emits_heartbeat_with_no_subscription(
-        self, connect_each
+        self, connect_each, monkeypatch
     ):
         """bitfinexcom/bitfinex-api-py#252: the account channel's
         `[0, "hb"]` reaches an opt-in `heartbeat` listener as `None` (the
         account channel has no subscription), and nothing else."""
+        handled: list = []
+        monkeypatch.setattr(
+            AuthEventsHandler,
+            "handle",
+            lambda _self, *args: handled.append(args),
+        )
         connect_each(lambda: FakeWebSocket(incoming=[json.dumps([0, "hb"])]))
         client, captured = make_client()
         client.on("heartbeat", partial(_capture, captured, "heartbeat"))
 
         await client.start()
 
-        assert [e for e in captured if e[0] == "heartbeat"] == [
-            ("heartbeat", None)
+        # The full event list: the heartbeat between the fake socket's open
+        # and its close, nothing the account channel would emit.
+        assert captured == [
+            ("open",),
+            ("heartbeat", None),
+            ("disconnected", None, ""),
         ]
-        assert [e for e in captured if e[0] == "balance_update"] == []
+        # "hb" never reaches the account-event handler.
+        assert handled == []
 
     async def test_auth_channel_heartbeat_is_ignored(self, connect_each):
         connect_each(lambda: FakeWebSocket(incoming=[json.dumps([0, "hb"])]))

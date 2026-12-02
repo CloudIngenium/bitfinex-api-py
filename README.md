@@ -281,7 +281,8 @@ def on_heartbeat(sub: subscriptions.Subscription | None):
 
 A REST reader that takes `limit` lowers a value above the maximum its docs page states (e.g. 2500 for `get_ledgers`, 10000 for `get_t_trades`) to that maximum. \
 The first time this happens for a method, the client issues a `bfxapi.rest.exceptions.LimitClampedWarning` that names the docs page; filter it with the `warnings` module. \
-A value that is not a finite number is sent unchanged.
+A value that is not a finite number is sent unchanged. \
+Since the client sends the documented maximum, a pagination loop that stops on a short page must compare the returned length against that maximum (or against `min(limit, maximum)`), not against the `limit` it asked for.
 
 # Advanced features
 

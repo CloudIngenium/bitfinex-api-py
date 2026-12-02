@@ -14,6 +14,8 @@ Sources: the ``.md`` render of each docs.bitfinex.com page, read 2026-12-02.
 """
 
 import math
+import numbers
+import operator
 import os
 import threading
 import warnings
@@ -81,10 +83,12 @@ def _as_finite_number(value: object) -> Decimal | float | None:
     if isinstance(value, bool):
         return None
 
-    if isinstance(value, int | Decimal):
-        number: Decimal | float = (
-            value if isinstance(value, Decimal) else (Decimal(value))
-        )
+    number: Decimal | float
+    if isinstance(value, Decimal):
+        number = value
+    elif isinstance(value, numbers.Integral):
+        # int, and integers that are not int (numpy.int64 and the like).
+        number = Decimal(operator.index(value))
     elif isinstance(value, float):
         number = value
     elif isinstance(value, str):
@@ -115,9 +119,12 @@ def clamp_limit(method: str, limit: _T) -> _T:
 
     with _lock:
         first = method not in _warned
-        _warned.add(method)
 
     if first:
+        # The method is marked only once warn() returns: under an "error"
+        # filter warn() raises, and marking first would make every later
+        # call clamp silently. Two threads can both see `first` and warn
+        # twice; a duplicate warning under a race is acceptable.
         warnings.warn(
             f"{method}: limit {limit!r} exceeds the documented maximum "
             f"{cap.maximum}; sending {cap.maximum} instead ({cap.doc}). "
@@ -129,6 +136,9 @@ def clamp_limit(method: str, limit: _T) -> _T:
             stacklevel=2,
             skip_file_prefixes=(_PACKAGE_DIR,),
         )
+
+        with _lock:
+            _warned.add(method)
 
     clamped = str(cap.maximum) if isinstance(limit, str) else cap.maximum
 
