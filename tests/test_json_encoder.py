@@ -1,3 +1,4 @@
+import dataclasses
 import json
 from decimal import Decimal
 
@@ -40,6 +41,35 @@ class TestPlainJSON:
     def test_non_finite_raises(self, value):
         with pytest.raises(_NonFiniteNumber):
             _adapter(_PlainJSON({"x": [value]}))
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (Decimal("0.1"), 0.1),
+            (Decimal("0.25"), 0.25),
+            (Decimal("600"), 600),
+            (Decimal("-1.5"), -1.5),
+        ],
+    )
+    def test_exact_decimal_passes(self, value, expected):
+        assert _adapter(_PlainJSON(value)) == expected
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            Decimal("0.12345678901234567890123"),
+            Decimal("1E-400"),
+            Decimal("0.3000000000000000000001"),
+        ],
+    )
+    def test_lossy_decimal_raises(self, value):
+        with pytest.raises(ValueError, match="float"):
+            _adapter(_PlainJSON({"x": value}))
+
+    def test_marker_is_frozen(self):
+        marker = _PlainJSON(1)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            marker.value = 2  # type: ignore[misc]
 
 
 class TestClear:

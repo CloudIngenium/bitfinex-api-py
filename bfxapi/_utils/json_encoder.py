@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any, cast
 
 
-@dataclass(eq=True)
+@dataclass(frozen=True)
 class _PlainJSON:
     """A body value sent as plain JSON, outside the wire adaption.
 
@@ -14,7 +14,8 @@ class _PlainJSON:
     Bitfinex documents as a real JSON boolean, or a caller-defined payload
     (custom settings), is wrapped in this marker instead: bools stay
     ``true``/``false``, numbers stay JSON numbers (a Decimal becomes an int
-    when integral, else a float), None stays ``null`` inside it, and NaN or
+    when integral, else a float, and a ValueError when no float holds it
+    exactly), None stays ``null`` inside it, and NaN or
     an infinity still raises _NonFiniteNumber. ``_PlainJSON(None)`` as a
     dict value is dropped like any other None.
     """
@@ -106,9 +107,19 @@ def _plain(data: Any) -> _StrictJSON:
         return data
     if isinstance(data, float | Decimal):
         number = _require_finite(data)
-        if isinstance(data, Decimal) and number == number.to_integral_value():
+        if isinstance(data, float):
+            return float(data)
+        if number == number.to_integral_value():
             return int(number)
-        return float(number)
+        result = float(number)
+        # A JSON number is read back as a double: refuse a Decimal one
+        # cannot hold exactly (too many digits, 1E-400 -> 0.0, overflow).
+        if Decimal(repr(result)) != number:
+            raise ValueError(
+                f"Decimal {data!r} has no exact float form; pass a float "
+                "or round it first"
+            )
+        return result
     if isinstance(data, Mapping):
         return {key: _plain(value) for key, value in data.items()}
     if isinstance(data, list | tuple):

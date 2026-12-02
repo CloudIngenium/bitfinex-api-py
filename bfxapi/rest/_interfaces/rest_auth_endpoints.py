@@ -76,18 +76,25 @@ def _plain_bool(value: bool | None) -> _PlainJSON | None:
 
 
 def _alert_price(price: str | float | Decimal) -> str:
-    """``price`` as alert keys print it: ``600.0`` -> ``600``."""
-    if isinstance(price, str):
-        try:
-            number = Decimal(price.strip())
-        except InvalidOperation:
-            return price
-        if not number.is_finite():
-            return price
-        return _plain_decimal(number)
-    if isinstance(price, int) and not isinstance(price, bool):
-        return str(price)
+    """``price`` as the alert-key segment.
+
+    A ``str`` goes in unchanged: callers copy it from ``Alert.info`` or the
+    alert key, which already print it as Bitfinex does. A float, int or
+    Decimal is normalised the way alert keys print numbers (``600.0`` ->
+    ``600``). NaN or an infinity, numeric or as a string (``"nan"``,
+    ``"inf"``), raises NonFiniteNumberError.
+    """
     try:
+        if isinstance(price, str):
+            try:
+                number = Decimal(price.strip())
+            except InvalidOperation:
+                return price
+            if not number.is_finite():
+                raise _NonFiniteNumber(number)
+            return price
+        if isinstance(price, int) and not isinstance(price, bool):
+            return str(price)
         return _plain_decimal(price)
     except _NonFiniteNumber as e:
         raise NonFiniteNumberError(str(e), value=e.value) from e
@@ -273,10 +280,20 @@ class RestAuthEndpoints(Interface):
 
         Values go out as plain JSON, not through the order-field encoding:
         bools stay ``true``/``false``, numbers stay numbers (a Decimal as an
-        int or float), None stays ``null``. NaN or an infinity raises
+        int or float; one a float cannot hold exactly raises ValueError).
+        A top-level key whose value is None is dropped, as before; None
+        nested inside a value stays ``null``. NaN or an infinity raises
         NonFiniteNumberError (a ValueError) before the request is sent.
         """
-        body = {"settings": _PlainJSON(settings)}
+        body = {
+            "settings": _PlainJSON(
+                {
+                    key: value
+                    for key, value in settings.items()
+                    if value is not None
+                }
+            )
+        }
         return _Notification[list[Any]](None).parse(
             *self._m.post("auth/w/settings/set", body=body)
         )
@@ -454,11 +471,12 @@ class RestAuthEndpoints(Interface):
                 )
             if not isinstance(params, Mapping):
                 raise ValueError(
-                    f"submit_order_multi: op {name!r} params must be a dict, "
-                    f"got {type(params).__name__}"
+                    f"submit_order_multi: op {name!r} params must be a "
+                    f"mapping, got {type(params).__name__}"
                 )
 
-        body = {"ops": [[name, params] for name, params in ops]}
+        # The body encoder recurses into dicts only: copy each mapping.
+        body = {"ops": [[name, dict(params)] for name, params in ops]}
 
         notification = _Notification[list[Any]](None).parse(
             *self._m.post("auth/w/order/multi", body=body)

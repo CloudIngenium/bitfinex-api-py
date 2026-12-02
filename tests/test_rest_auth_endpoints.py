@@ -1,6 +1,9 @@
 import dataclasses
+import hashlib
+import hmac
 import json
 from decimal import Decimal
+from types import MappingProxyType
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -1998,10 +2001,8 @@ class TestAlertWrites:
             (600.0, "600"),
             (Decimal("600.0"), "600"),
             (Decimal("6E+2"), "600"),
-            ("600.0", "600"),
             (0.5, "0.5"),
             (1e-05, "0.00001"),
-            ("220", "220"),
         ],
     )
     def test_delete_alert_normalises_price(self, price, segment):
@@ -2014,10 +2015,32 @@ class TestAlertWrites:
             f"auth/w/alert/price:tBTCUSD:{segment}/del"
         )
 
-    def test_delete_alert_rejects_non_finite_price(self):
+    @pytest.mark.parametrize("price", ["600.0", "220", "0.00001", "1e-5", "x"])
+    def test_delete_alert_passes_a_string_price_unchanged(self, price):
+        # A string is copied from Alert.info or the alert key: sent as is.
         ep, mock_m = _make_endpoint()
-        with pytest.raises(ValueError):
-            ep.delete_alert("tBTCUSD", float("nan"))
+        mock_m.post.return_value = [True]
+        ep.delete_alert("tBTCUSD", price)
+        mock_m.post.assert_called_once_with(
+            f"auth/w/alert/price:tBTCUSD:{price}/del"
+        )
+
+    @pytest.mark.parametrize(
+        "price",
+        [
+            float("nan"),
+            float("inf"),
+            Decimal("NaN"),
+            Decimal("-Infinity"),
+            "nan",
+            "inf",
+            " -Infinity ",
+        ],
+    )
+    def test_delete_alert_rejects_non_finite_price(self, price):
+        ep, mock_m = _make_endpoint()
+        with pytest.raises(NonFiniteNumberError):
+            ep.delete_alert("tBTCUSD", price)
         mock_m.post.assert_not_called()
 
     def test_delete_alert(self):
@@ -2286,12 +2309,42 @@ class TestEncodedBodies:
             ),
             self._SS_REPLY,
         )
+        # A top-level None is dropped (pre-#57 behaviour); None nested
+        # inside a value stays null.
         assert body == (
             '{"settings": {"api:cfg": {"on": true, "off": false, '
             '"ratio": 0.5, "n": 3, "x": null, '
             '"list": [true, 1.25, null, "s"]}, '
-            '"api:flag": false, "api:none": null}}'
+            '"api:flag": false}}'
         )
+
+    def test_submit_order_multi_accepts_any_mapping(self):
+        reply = [0, "ox_multi-req", None, None, [], None, "SUCCESS", None]
+        body = _sent_body(
+            lambda auth: auth.submit_order_multi(
+                [("oc", MappingProxyType({"id": 1, "flag": True}))]
+            ),
+            reply,
+        )
+        assert body == '{"ops": [["oc", {"id": 1, "flag": 1}]]}'
+
+    def test_signature_covers_the_exact_body_sent(self):
+        with patch(
+            "requests.post", return_value=_wire(json.dumps(self._SS_REPLY))
+        ) as post:
+            Client("dummy-key", "dummy-secret").rest.auth.set_settings(
+                {"api:a": Decimal("0.25")}
+            )
+        kwargs = post.call_args.kwargs
+        headers = kwargs["headers"]
+        message = (
+            f"/api/v2/auth/w/settings/set{headers['bfx-nonce']}{kwargs['data']}"
+        )
+        expected = hmac.new(
+            b"dummy-secret", message.encode("utf8"), hashlib.sha384
+        ).hexdigest()
+        assert headers["bfx-signature"] == expected
+        assert headers["bfx-apikey"] == "dummy-key"
 
     def test_set_settings_decimal_goes_out_as_a_number(self):
         body = _sent_body(
