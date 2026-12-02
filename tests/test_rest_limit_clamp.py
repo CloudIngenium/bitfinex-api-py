@@ -79,6 +79,8 @@ _AUTH: list[tuple[str, tuple[Any, ...], int, str]] = [
     ("get_funding_credits_history", (), 500, "rest-auth-funding-credits-hist"),
     ("get_funding_trades_history", (), 10000, "rest-auth-funding-trades-hist"),
     ("get_movements", (), 1000, "rest-auth-movements"),
+    ("get_login_history", (), 250, "rest-auth-logins-hist"),
+    ("get_otc_orders_history", ("tBTCUSD",), 500, "otc-orders-history"),
 ]
 
 

@@ -3,11 +3,13 @@ from decimal import Decimal
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 
 from bfxapi import Client
 from bfxapi.rest._interface.middleware import Middleware
 from bfxapi.rest._interfaces.rest_auth_endpoints import RestAuthEndpoints
+from bfxapi.rest.exceptions import GenericError
 from bfxapi.types import (
     AccountSummary,
     Alert,
@@ -15,6 +17,7 @@ from bfxapi.types import (
     BalanceAvailable,
     BaseMarginInfo,
     DepositAddress,
+    DepositAddressEntry,
     DerivativePositionCollateral,
     DerivativePositionCollateralLimits,
     FundingAutoRenew,
@@ -32,6 +35,7 @@ from bfxapi.types import (
     Notification,
     Order,
     OrderTrade,
+    OtcOrder,
     Position,
     PositionAudit,
     PositionClaim,
@@ -43,6 +47,7 @@ from bfxapi.types import (
     Trade,
     Transfer,
     UserInfo,
+    UserSetting,
     Wallet,
     Withdrawal,
 )
@@ -284,7 +289,10 @@ class TestUserInfo:
             )
         ]
         result = ep.get_login_history()
-        mock_m.post.assert_called_once_with("auth/r/logins/hist")
+        mock_m.post.assert_called_once_with(
+            "auth/r/logins/hist",
+            body={"start": None, "end": None, "limit": None},
+        )
         assert len(result) == 1
         assert isinstance(result[0], LoginHistory)
         assert result[0].id == 55555
@@ -1831,3 +1839,360 @@ class TestAccountReads:
         assert result[0].pair == "tETHUSD"
         assert result[0].price == 220
         assert result[0].countdown == 100
+
+
+# Gap G8: endpoints documented at docs.bitfinex.com/reference that the
+# client lacked. Every response fixture is the page's own example.
+
+
+class TestOrderMulti:
+    """``auth/w/order/multi`` (rest-auth-order-multi)."""
+
+    def _response(self) -> list[Any]:
+        return [
+            1569347312984,
+            "ox_multi-req",
+            None,
+            None,
+            [
+                _notification([_ORDER], kind="on-req"),
+                _notification(_ORDER_2, kind="oc-req"),
+                _notification([_ORDER, _ORDER_2], kind="oc_multi-req"),
+                _notification(None, kind="ou-req", status="ERROR"),
+            ],
+            None,
+            "SUCCESS",
+            "Submitting 4 order operations.",
+        ]
+
+    def test_submit_order_multi_sends_ops(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = self._response()
+        result = ep.submit_order_multi(
+            [
+                (
+                    "on",
+                    {
+                        "type": "EXCHANGE LIMIT",
+                        "symbol": "tBTCUSD",
+                        "price": "123.45",
+                        "amount": "1.2345",
+                    },
+                ),
+                ("oc", {"id": 7654321}),
+                ("oc_multi", {"id": [1234567, 7654321]}),
+                ("ou", {"id": 1234567, "price": "15"}),
+            ]
+        )
+        mock_m.post.assert_called_once_with(
+            "auth/w/order/multi",
+            body={
+                "ops": [
+                    [
+                        "on",
+                        {
+                            "type": "EXCHANGE LIMIT",
+                            "symbol": "tBTCUSD",
+                            "price": "123.45",
+                            "amount": "1.2345",
+                        },
+                    ],
+                    ["oc", {"id": 7654321}],
+                    ["oc_multi", {"id": [1234567, 7654321]}],
+                    ["ou", {"id": 1234567, "price": "15"}],
+                ]
+            },
+        )
+        assert result.type == "ox_multi-req"
+        assert result.status == "SUCCESS"
+        assert [n.type for n in result.data] == [
+            "on-req",
+            "oc-req",
+            "oc_multi-req",
+            "ou-req",
+        ]
+        assert isinstance(result.data[0], Notification)
+        assert [o.id for o in result.data[0].data] == [1234567]
+        assert isinstance(result.data[0].data[0], Order)
+        # A single order (not wrapped in a list) still comes back as a list.
+        assert [o.id for o in result.data[1].data] == [7654321]
+        assert [o.id for o in result.data[2].data] == [1234567, 7654321]
+        assert result.data[3].status == "ERROR"
+        assert result.data[3].data == []
+
+    def test_submit_order_multi_rejects_unknown_op(self):
+        ep, mock_m = _make_endpoint()
+        with pytest.raises(ValueError, match="unknown op"):
+            ep.submit_order_multi([("oc_all", {})])  # type: ignore[list-item]
+        mock_m.post.assert_not_called()
+
+    def test_submit_order_multi_rejects_empty_and_over_75(self):
+        ep, mock_m = _make_endpoint()
+        with pytest.raises(ValueError, match="1 to 75"):
+            ep.submit_order_multi([])
+        with pytest.raises(ValueError, match="1 to 75"):
+            ep.submit_order_multi([("oc", {"id": i}) for i in range(76)])
+        mock_m.post.assert_not_called()
+
+    def test_submit_order_multi_accepts_75(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [
+            0, "ox_multi-req", None, None, [], None, "SUCCESS", "ok"
+        ]  # fmt: skip
+        result = ep.submit_order_multi([("oc", {"id": i}) for i in range(75)])
+        assert len(mock_m.post.call_args.kwargs["body"]["ops"]) == 75
+        assert result.data == []
+
+
+class TestAlertWrites:
+    def test_set_alert(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [
+            "price:tETHUSD:185",
+            "price",
+            "tETHUSD",
+            185,
+            100,
+        ]
+        result = ep.set_alert("price", "tETHUSD", "185")
+        mock_m.post.assert_called_once_with(
+            "auth/w/alert/set",
+            body={
+                "type": "price",
+                "symbol": "tETHUSD",
+                "price": "185",
+                "count": None,
+            },
+        )
+        assert isinstance(result, Alert)
+        assert result.info == "price:tETHUSD:185"
+        assert result.countdown == 100
+
+    def test_set_alert_with_count(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = ["price:tBTCUSD:1", "price", "tBTCUSD", 1, 5]
+        ep.set_alert("price", "tBTCUSD", Decimal("1"), count=5)
+        assert mock_m.post.call_args.kwargs["body"]["count"] == 5
+        assert mock_m.post.call_args.kwargs["body"]["price"] == Decimal("1")
+
+    def test_delete_alert(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [True]
+        assert ep.delete_alert("tBTCUSD", "600") is True
+        mock_m.post.assert_called_once_with(
+            "auth/w/alert/price:tBTCUSD:600/del"
+        )
+
+    def test_delete_alert_false(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [False]
+        assert ep.delete_alert("tBTCUSD", 600) is False
+
+    def test_delete_alert_unexpected_response_raises(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = {}
+        with pytest.raises(GenericError, match="Alert Delete"):
+            ep.delete_alert("tBTCUSD", "600")
+
+
+class TestUserSettings:
+    def test_get_settings(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [
+            ["api:key1", "finex"],
+            ["api:k2", {"camelKey": 2}],
+        ]
+        result = ep.get_settings(["api:key1", "api:k2"])
+        # Values are caller-defined: their keys are not snake-cased.
+        mock_m.post.assert_called_once_with(
+            "auth/r/settings",
+            body={"keys": ["api:key1", "api:k2"]},
+            raw_keys=True,
+        )
+        assert isinstance(result[0], UserSetting)
+        assert result[0].key == "api:key1"
+        assert result[0].value == "finex"
+        assert result[1].value == {"camelKey": 2}
+
+    def test_set_settings(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [
+            1574340932016, "acc_ss", None, None, [2], None, "SUCCESS", None
+        ]  # fmt: skip
+        result = ep.set_settings({"api:key1": "foo", "api:key2": {"bar": 2}})
+        mock_m.post.assert_called_once_with(
+            "auth/w/settings/set",
+            body={"settings": {"api:key1": "foo", "api:key2": {"bar": 2}}},
+        )
+        assert result.type == "acc_ss"
+        assert result.status == "SUCCESS"
+        assert result.data == [2]
+
+    def test_delete_settings(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [
+            1617005634199, "acc_sd", None, None, [1], None, "SUCCESS", None
+        ]  # fmt: skip
+        result = ep.delete_settings(["api:key1", "api:key2"])
+        mock_m.post.assert_called_once_with(
+            "auth/w/settings/del", body={"keys": ["api:key1", "api:key2"]}
+        )
+        assert result.type == "acc_sd"
+        assert result.status == "SUCCESS"
+
+
+class TestDepositAddressList:
+    _EXAMPLE = [
+        ["0x6C20eBD2222CE0F809713EF06AE400C2445B72B7", "exchange"],
+        ["0x542BECa0Fc09d2478118b0E777Ee2928F01acC0a", "funding"],
+    ]
+
+    def test_get_deposit_addresses(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = self._EXAMPLE
+        result = ep.get_deposit_addresses("tetheruse")
+        mock_m.post.assert_called_once_with(
+            "auth/r/deposit/address/all", body={"method": "tetheruse"}
+        )
+        assert isinstance(result[0], DepositAddressEntry)
+        assert result[0].address == self._EXAMPLE[0][0]
+        assert result[1].wallet_type == "funding"
+
+    def test_get_deposit_addresses_paged(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = []
+        assert ep.get_deposit_addresses("bitcoin", page=3, page_size=25) == []
+        mock_m.post.assert_called_once_with(
+            "auth/r/deposit/address/all",
+            body={"method": "bitcoin", "page": 3, "pageSize": 25},
+        )
+
+
+class TestOtcOrdersHistory:
+    # 14 labels, the last (TIF) optional — see serializers.OtcOrder. The
+    # documented example stops at STATUS (13 slots).
+    _EXAMPLE = [
+        123, "tBTCUSD", 1669126974000, 1670596411000, None, 1, "john-doe",
+        "jane-btc", None, 0.025, 26325, None, "REJECTED",
+    ]  # fmt: skip
+
+    def test_get_otc_orders_history(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [self._EXAMPLE]
+        result = ep.get_otc_orders_history("tBTCUSD")
+        mock_m.post.assert_called_once_with(
+            "auth/r/orders/otc/tBTCUSD/hist",
+            body={"id": None, "start": None, "end": None, "limit": None},
+        )
+        assert isinstance(result[0], OtcOrder)
+        assert result[0].id == 123
+        assert result[0].symbol == "tBTCUSD"
+        assert result[0].initiator == 1
+        assert result[0].initiator_nickname == "john-doe"
+        assert result[0].counter_party_nickname == "jane-btc"
+        assert result[0].amount == 0.025
+        assert result[0].price == 26325
+        assert result[0].status == "REJECTED"
+        assert result[0].tif is None
+
+    def test_get_otc_orders_history_with_tif_and_filters(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [[*self._EXAMPLE, 1670000000000]]
+        result = ep.get_otc_orders_history(
+            "tETHUSD", ids=[1, 2], start=10, end=20, limit=5
+        )
+        mock_m.post.assert_called_once_with(
+            "auth/r/orders/otc/tETHUSD/hist",
+            body={"id": [1, 2], "start": 10, "end": 20, "limit": 5},
+        )
+        assert result[0].tif == 1670000000000
+
+
+class TestWithdrawalTravelRule:
+    _WD = [
+        13080092, None, "ethereum", None, "exchange", 0.01, None, None, 0.00135
+    ]  # fmt: skip
+
+    def test_travel_rule_fields_are_sent(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = _notification(self._WD, kind="acc_wd-req")
+        result = ep.submit_wallet_withdrawal(
+            "exchange",
+            "ethereum",
+            "0xabc",
+            "0.01",
+            payment_id="memo-1",
+            fee_deduct=1,
+            note="rent",
+            travel_rule_tos=True,
+            vasp_did="did:ethr:0x1",
+            vasp_name="Some VASP",
+            beneficiary_self=False,
+            dest_firstname="Ada",
+            dest_lastname="Lovelace",
+            dest_corp_name="Analytical Ltd",
+        )
+        mock_m.post.assert_called_once_with(
+            "auth/w/withdraw",
+            body={
+                "wallet": "exchange",
+                "method": "ethereum",
+                "address": "0xabc",
+                "amount": "0.01",
+                "payment_id": "memo-1",
+                "fee_deduct": 1,
+                "note": "rent",
+                "travel_rule_tos": True,
+                "vasp_did": "did:ethr:0x1",
+                "vasp_name": "Some VASP",
+                "beneficiary_self": False,
+                "dest_firstname": "Ada",
+                "dest_lastname": "Lovelace",
+                "dest_corp_name": "Analytical Ltd",
+            },
+        )
+        assert isinstance(result.data, Withdrawal)
+        assert result.data.withdrawal_fee == 0.00135
+
+    def test_beneficiary_self_only(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = _notification(self._WD, kind="acc_wd-req")
+        ep.submit_wallet_withdrawal(
+            "exchange",
+            "ethereum",
+            "0xabc",
+            "0.01",
+            travel_rule_tos=True,
+            beneficiary_self=True,
+        )
+        body = mock_m.post.call_args.kwargs["body"]
+        assert body == {
+            "wallet": "exchange",
+            "method": "ethereum",
+            "address": "0xabc",
+            "amount": "0.01",
+            "travel_rule_tos": True,
+            "beneficiary_self": True,
+        }
+
+
+class TestLoginHistoryParams:
+    def test_params_are_sent(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = []
+        assert ep.get_login_history(start=1, end=2, limit=10) == []
+        mock_m.post.assert_called_once_with(
+            "auth/r/logins/hist",
+            body={"start": 1, "end": 2, "limit": 10},
+        )
+
+    def test_unset_params_are_none(self):
+        # None values are dropped by the request encoder, as in
+        # get_audit_history.
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = []
+        ep.get_login_history(limit=5)
+        mock_m.post.assert_called_once_with(
+            "auth/r/logins/hist",
+            body={"start": None, "end": None, "limit": 5},
+        )
