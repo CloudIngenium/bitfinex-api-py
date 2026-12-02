@@ -5,6 +5,7 @@ read 2026-12-02). Every call is stopped at the transport, so nothing here
 reaches Bitfinex.
 """
 
+import numbers
 import warnings
 from decimal import Decimal
 from typing import Any
@@ -193,6 +194,23 @@ def test_every_table_entry_is_a_real_reader_with_a_limit():
     assert set(_limits.LIMIT_MAXIMA) == {row[1] for row in _CASES}
 
 
+class _IntegralLike:
+    """A minimal non-``int`` integer, like ``numpy.int64``: registered as
+    ``numbers.Integral`` and convertible through ``__index__`` only."""
+
+    def __init__(self, value: int) -> None:
+        self._value = value
+
+    def __index__(self) -> int:
+        return self._value
+
+    def __repr__(self) -> str:
+        return f"_IntegralLike({self._value})"
+
+
+numbers.Integral.register(_IntegralLike)
+
+
 class TestClampLimit:
     def test_numeric_string_stays_a_string(self):
         with pytest.warns(LimitClampedWarning):
@@ -205,6 +223,33 @@ class TestClampLimit:
                 _limits.clamp_limit("get_t_trades", Decimal("20000")) == 10000
             )
         assert _limits.clamp_limit("get_t_trades", 20000.0) == 10000
+
+    def test_integral_that_is_not_an_int_is_clamped_to_a_plain_int(self):
+        """numpy-style integers are ``numbers.Integral`` but not ``int``."""
+        with pytest.warns(LimitClampedWarning):
+            clamped = _limits.clamp_limit("get_t_trades", _IntegralLike(20000))
+        assert clamped == 10000
+        assert type(clamped) is int
+
+        small = _IntegralLike(25)
+        assert _limits.clamp_limit("get_t_trades", small) is small
+
+    def test_error_filter_raises_on_every_call_until_a_warning_is_shown(self):
+        """With an "error" filter the first warning raises; the method must
+        not be marked as warned, or later calls would clamp silently."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", LimitClampedWarning)
+            with pytest.raises(LimitClampedWarning):
+                _limits.clamp_limit("get_t_trades", 20000)
+            with pytest.raises(LimitClampedWarning):
+                _limits.clamp_limit("get_t_trades", 20000)
+
+        # Once a warning is actually issued, the once-per-method rule holds.
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            _limits.clamp_limit("get_t_trades", 20000)
+            _limits.clamp_limit("get_t_trades", 20000)
+        assert len(_clamp_warnings(record)) == 1
 
     @pytest.mark.parametrize(
         "value",
