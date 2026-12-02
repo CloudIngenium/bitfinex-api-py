@@ -103,6 +103,12 @@ _NON_CANCEL_WRITES: list[tuple[str, str, Call, Any]] = [
         _blank(serializers.PositionIncrease),
     ),
     (
+        "update_position_funding_type",
+        "auth/w/position/update/funding/type",
+        lambda ep: ep.update_position_funding_type("tBTCUSD", 1),
+        None,
+    ),
+    (
         "submit_funding_offer",
         "auth/w/funding/offer/submit",
         lambda ep: ep.submit_funding_offer("LIMIT", "fUSD", "100", "0.001", 2),

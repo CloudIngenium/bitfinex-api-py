@@ -882,6 +882,39 @@ class TestPositions:
         assert result.data.symbol == "tBTCUSD"
         assert result.data.base_price == 29500.0
 
+    @pytest.mark.parametrize("funding_type", [0, 1])
+    def test_update_position_funding_type(self, funding_type):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = [
+            1753796568064,
+            "puft-req",
+            None,
+            None,
+            None,
+            None,
+            "SUCCESS",
+            "Submitting position funding type update.",
+        ]
+        result = ep.update_position_funding_type("tBTCUSD", funding_type)
+        mock_m.post.assert_called_once_with(
+            "auth/w/position/update/funding/type",
+            body={"symbol": "tBTCUSD", "type": funding_type},
+        )
+        assert isinstance(result, Notification)
+        assert result.type == "puft-req"
+        assert result.status == "SUCCESS"
+        assert result.data is None
+        assert result.text == "Submitting position funding type update."
+
+    @pytest.mark.parametrize("funding_type", [2, -1, "1", 1.0, True, None])
+    def test_update_position_funding_type_rejects_other_types(
+        self, funding_type
+    ):
+        ep, mock_m = _make_endpoint()
+        with pytest.raises(ValueError, match=r"0 \(daily\) or 1 \(term\)"):
+            ep.update_position_funding_type("tBTCUSD", funding_type)
+        mock_m.post.assert_not_called()
+
     def test_get_increase_position_info(self):
         ep, mock_m = _make_endpoint()
         # 18 labels, flat=True — nested blocks are spliced in.
