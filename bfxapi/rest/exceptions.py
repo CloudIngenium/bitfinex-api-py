@@ -6,8 +6,14 @@ clause keeps catching it. `UnexpectedApiError` is still a `RuntimeError`,
 `InvalidResponseError` is still a `requests.exceptions.JSONDecodeError`,
 and `NonFiniteNumberError` is both a `RequestParameterError` and a
 `ValueError`.
+
+The one deliberate exception is `RefusedWriteError`: the same failure (a
+write answered HTTP 200 with an ERROR/FAILURE notification) raised nothing
+before, so raising it is a breaking change. The ``refused_writes`` option of
+`bfxapi.Client` (``"return"``) restores the old behaviour.
 """
 
+import re
 from typing import Any
 
 import requests
@@ -194,6 +200,102 @@ class ApiRateLimitError(RateLimitError, UnexpectedApiError):
     the `RuntimeError` this code raised before."""
 
     pass
+
+
+# Notification STATUS values (upper-cased) that mean Bitfinex refused a write.
+_REFUSED_STATUSES = frozenset({"ERROR", "FAILURE"})
+
+# Bitfinex's TEXT for an order or offer no longer on the book (the same
+# wording BfxPingPongBot's halt cancel treats as gone).
+_GONE_PATTERN = re.compile(
+    r"not found|does not exist|already cancell?ed|already completed",
+    re.IGNORECASE,
+)
+
+
+class RefusedWriteError(BfxApiError):
+    """An authenticated write (``auth/w/...``) answered HTTP 200 with a
+    notification ``[MTS, TYPE, MESSAGE_ID, null, DATA, CODE, STATUS, TEXT]``
+    whose STATUS is ``ERROR`` or ``FAILURE`` (any case): Bitfinex received
+    the request and refused it. Before, such an answer came back as a
+    `Notification` that read like a success.
+
+    A `BfxApiError`, so callers that catch that base catch this too. It is
+    never `retryable` (the same request gets the same answer) and its
+    outcome is never unknown (Bitfinex answered). For ``order/multi`` only
+    the top-level STATUS is read; each op's own notification inside DATA
+    stays the caller's to check.
+
+    Attributes:
+        error_code: Always ``"ERR_WRITE_REFUSED"``.
+        notification_status: The notification's STATUS as sent
+            (``"ERROR"``, ``"failure"``...). Not the HTTP status, which
+            is `status_code`.
+        text: The notification's TEXT (Bitfinex's reason), ``""`` when none.
+        order_gone: TEXT says the order or offer is no longer there ("Order
+            not found", "... does not exist", "already cancelled",
+            "already completed"; any case). A heuristic on Bitfinex's
+            wording: a cancel that gets it can usually count as done.
+        notification_code: The notification's CODE, None when none.
+        notification_type: The notification's TYPE (``"on-req"``,
+            ``"fon-req"``...), None when none.
+        notification: The raw notification list, as received (also `raw`).
+        endpoint: The request path, e.g. ``"auth/w/order/submit"``.
+        method: Always ``"POST"``.
+        code: The notification's CODE when it is an int, otherwise None.
+        status_code: Always 200.
+    """
+
+    error_code: str = "ERR_WRITE_REFUSED"
+    method: str = "POST"
+    retryable: bool = False
+    outcome_unknown: bool = False
+
+    def __init__(self, endpoint: str, notification: list[Any]) -> None:
+        status = str(notification[6])
+        text = notification[7] if len(notification) > 7 else None
+        text = text if isinstance(text, str) else ""
+        reason = f": {text}" if text else ""
+        notification_code = notification[5]
+        is_code = isinstance(notification_code, int | str) and not isinstance(
+            notification_code, bool
+        )
+        super().__init__(
+            f"ERR_WRITE_REFUSED: POST {endpoint} answered {status}{reason}",
+            code=(
+                notification_code
+                if is_code and isinstance(notification_code, int)
+                else None
+            ),
+            raw=notification,
+            status_code=200,
+        )
+        self.notification_status = status
+        self.text = text
+        self.order_gone = _GONE_PATTERN.search(text) is not None
+        self.notification_code: int | str | None = (
+            notification_code if is_code else None
+        )
+        self.notification_type: str | None = (
+            notification[1] if isinstance(notification[1], str) else None
+        )
+        self.notification = notification
+        self.endpoint = endpoint
+
+    @classmethod
+    def from_reply(
+        cls, endpoint: str, reply: Any
+    ) -> "RefusedWriteError | None":
+        """The error for ``reply`` when it is a notification whose STATUS is
+        ``ERROR`` or ``FAILURE`` (any case), otherwise None."""
+        if not isinstance(reply, list) or len(reply) < 7:
+            return None
+        status = reply[6]
+        if not isinstance(status, str):
+            return None
+        if status.upper() not in _REFUSED_STATUSES:
+            return None
+        return cls(endpoint, reply)
 
 
 class LimitClampedWarning(UserWarning):

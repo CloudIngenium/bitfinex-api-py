@@ -34,6 +34,7 @@ from bfxapi.rest.exceptions import (
     NetworkError,
     NonceError,
     RateLimitError,
+    RefusedWriteError,
     RequestParameterError,
     UnexpectedApiError,
 )
@@ -52,12 +53,33 @@ _ALWAYS_RETRYABLE = (RateLimitError, NonceError)
 _NEVER_RETRYABLE = (
     InvalidCredentialError,
     InsufficientFundsError,
+    RefusedWriteError,
     RequestParameterError,
     UnexpectedApiError,
 )
 
 # Raised before a connection existed, so nothing was sent.
 _NEVER_CONNECTED = (ConnectionRefusedError, requests.exceptions.ConnectTimeout)
+
+
+def _refused_write_in_chain(error: BaseException) -> bool:
+    """True when ``error``, or an exception it explicitly wraps
+    (``raise X from refusal``, followed through ``__cause__``), is a
+    `RefusedWriteError`: Bitfinex answered and refused, so a caller's
+    wrapper must not turn that into a retry.
+
+    ``__context__`` is not followed: an error raised while handling a
+    refusal (a 429 on a re-read, a nonce error on a smaller resubmit) is a
+    new failure and keeps its own retry verdict.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, RefusedWriteError):
+            return True
+        current = current.__cause__
+    return False
 
 
 def is_retryable(error: BaseException, *, idempotent: bool = False) -> bool:
@@ -69,6 +91,8 @@ def is_retryable(error: BaseException, *, idempotent: bool = False) -> bool:
             caller deduplicates). Only then is an outcome-unknown error
             retried, and only then does a message keyword count.
     """
+    if _refused_write_in_chain(error):
+        return False
     if isinstance(error, _ALWAYS_RETRYABLE):
         return True
     if isinstance(error, NetworkError):

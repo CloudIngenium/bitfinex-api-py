@@ -1,1 +1,13 @@
 from ._client import PUB_REST_HOST, PUB_WSS_HOST, REST_HOST, WSS_HOST, Client
+from .rest import DEFAULT_REFUSED_WRITES, RefusedWriteError, RefusedWrites
+
+__all__ = [
+    "DEFAULT_REFUSED_WRITES",
+    "PUB_REST_HOST",
+    "PUB_WSS_HOST",
+    "REST_HOST",
+    "WSS_HOST",
+    "Client",
+    "RefusedWriteError",
+    "RefusedWrites",
+]
