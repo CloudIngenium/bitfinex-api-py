@@ -67,7 +67,6 @@ __serializers__ = [
     "DepositAddressEntry",
     "OtcOrder",
     "WalletHistory",
-    "CoreSetting",
     "WeightedAverages",
 ]
 
@@ -1054,12 +1053,6 @@ WalletHistory = generate_labeler_serializer(
         "_PLACEHOLDER",
         "mts_update",
     ],
-)
-
-CoreSetting = generate_labeler_serializer(
-    name="CoreSetting",
-    klass=dataclasses.CoreSetting,
-    labels=["key", "value"],
 )
 
 # The Node fork's WeightedAverages field indexes.

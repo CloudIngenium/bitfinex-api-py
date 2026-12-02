@@ -1217,10 +1217,12 @@ class RestAuthEndpoints(Interface):
     def get_core_settings(self, keys: list[str]) -> list[CoreSetting]:
         """Core (platform) settings stored under ``keys``. Node:
         ``getCoreSettings``."""
-        # Keys as sent: the values are platform-defined.
+        # Keys as sent: the values are platform-defined. Built without a
+        # serializer: "value" is a monetary label, and decimal mode would turn
+        # a setting's number into a Decimal and fail on a boolean.
         return [
-            serializers.CoreSetting.parse(*sub_data)
-            for sub_data in self._m.post(
+            CoreSetting(key=row[0], value=row[1])
+            for row in self._m.post(
                 "auth/r/settings/core", body={"keys": keys}, raw_keys=True
             )
         ]
@@ -1243,10 +1245,14 @@ class RestAuthEndpoints(Interface):
 
     def get_performance(self, params: Mapping[str, Any] | None = None) -> Any:
         """Daily account performance history (``auth/r/stats/perf:1D/hist``),
-        as received: Bitfinex documents no shape for it. ``params`` is sent
-        as the body unchanged. Node: ``performance``."""
+        as received, object keys included: Bitfinex documents no shape for
+        it. ``params`` is the body, with the client's usual wire encoding
+        (booleans as 1/0, floats and Decimals as strings, None values
+        dropped). Node: ``performance``."""
         return self._m.post(
-            "auth/r/stats/perf:1D/hist", body=dict(params or {})
+            "auth/r/stats/perf:1D/hist",
+            body=dict(params or {}),
+            raw_keys=True,
         )
 
     def get_lnx_invoice_payments(
@@ -1260,8 +1266,10 @@ class RestAuthEndpoints(Interface):
         (``auth/r/ext/invoice/payments``). Node: ``lnxInvoicePayments``.
 
         ``getInvoicesByUser`` / ``getPaymentsByUser`` list them (``offset``
-        pages); ``getInvoiceById`` / ``getPaymentById`` read one by its
-        payment hash ``txid`` (required) and come back as a one-item list.
+        pages) from an ``{"invoices": [...]}`` / ``{"payments": [...]}``
+        reply or a bare list of objects; ``getInvoiceById`` /
+        ``getPaymentById`` read one by its payment hash ``txid`` (required)
+        and come back as a one-item list.
 
         Raises:
             RequestParameterError: an unknown ``action``, or a by-id action
@@ -1289,6 +1297,8 @@ class RestAuthEndpoints(Interface):
 
         if by_id:
             rows: Any = [reply]
+        elif isinstance(reply, list):
+            rows = reply
         else:
             key = "invoices" if action == "getInvoicesByUser" else "payments"
             rows = reply.get(key) if isinstance(reply, dict) else None
@@ -1302,8 +1312,8 @@ class RestAuthEndpoints(Interface):
         return [_lnx_invoice_payment(row) for row in rows]
 
     def get_recurring_algo_order(self, algo_order_id: str) -> Any:
-        """One recurring algorithmic order, as received. Node:
-        ``getRecurringAlgoOrder``.
+        """One recurring algorithmic order, as received, object keys
+        included. Node: ``getRecurringAlgoOrder``.
 
         Raises:
             RequestParameterError: ``algo_order_id`` is empty or holds a
@@ -1316,27 +1326,36 @@ class RestAuthEndpoints(Interface):
                 f"got {algo_order_id!r}"
             )
         return self._m.post(
-            f"auth/r/ext/recurring-ao/detail/{algo_order_id}", body={}
+            f"auth/r/ext/recurring-ao/detail/{algo_order_id}",
+            body={},
+            raw_keys=True,
         )
 
     def get_recurring_algo_orders(
         self, params: Mapping[str, Any] | None = None
     ) -> Any:
-        """Recurring algorithmic orders, as received; ``params`` (e.g.
-        ``{"status": "active"}``) is sent as the body unchanged. Node:
-        ``getRecurringAlgoOrders``."""
+        """Recurring algorithmic orders, as received, object keys included.
+        ``params`` (e.g. ``{"status": "active"}``) is the body, with the
+        client's usual wire encoding (booleans as 1/0, floats and Decimals
+        as strings, None values dropped). Node: ``getRecurringAlgoOrders``."""
         return self._m.post(
-            "auth/r/ext/recurring-ao/list", body=dict(params or {})
+            "auth/r/ext/recurring-ao/list",
+            body=dict(params or {}),
+            raw_keys=True,
         )
 
     def get_recurring_ao_orders(
         self, params: Mapping[str, Any] | None = None
     ) -> Any:
-        """Orders the recurring algorithmic orders placed, as received;
-        ``params`` (e.g. ``{"limit": 5}``) is sent as the body unchanged.
-        Node: ``getRecurringAoOrders``."""
+        """Orders the recurring algorithmic orders placed, as received,
+        object keys included. ``params`` (e.g. ``{"limit": 5}``) is the
+        body, with the client's usual wire encoding (booleans as 1/0, floats
+        and Decimals as strings, None values dropped). Node:
+        ``getRecurringAoOrders``."""
         return self._m.post(
-            "auth/r/ext/recurring-ao/order/list", body=dict(params or {})
+            "auth/r/ext/recurring-ao/order/list",
+            body=dict(params or {}),
+            raw_keys=True,
         )
 
     def generate_token(
@@ -1384,8 +1403,12 @@ class RestAuthEndpoints(Interface):
             or len(reply) == 0
             or not isinstance(reply[0], str)
         ):
+            # The reply may hold a token: the message names only its shape.
+            shape = type(reply).__name__
+            if isinstance(reply, list | tuple):
+                shape += f" of length {len(reply)}"
             raise UnexpectedReplyError(
-                f"Unexpected token reply: {reply!r}", raw=reply
+                f"Unexpected token reply: {shape}", raw=reply
             )
         return reply[0]
 
