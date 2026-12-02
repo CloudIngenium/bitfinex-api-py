@@ -1,7 +1,45 @@
 import json
 from decimal import Decimal
 
-from bfxapi._utils.json_encoder import JSONEncoder, _adapter, _clear
+import pytest
+
+from bfxapi._utils.json_encoder import (
+    JSONEncoder,
+    _adapter,
+    _clear,
+    _NonFiniteNumber,
+    _PlainJSON,
+)
+
+
+class TestPlainJSON:
+    def test_values_pass_through(self):
+        value = {"on": True, "r": 0.5, "n": None, "l": [False, 2, ("t",)]}
+        assert _adapter(_PlainJSON(value)) == {
+            "on": True,
+            "r": 0.5,
+            "n": None,
+            "l": [False, 2, ["t"]],
+        }
+
+    def test_decimal_becomes_a_number(self):
+        assert _adapter(_PlainJSON([Decimal("3"), Decimal("0.1")])) == [3, 0.1]
+
+    def test_none_marker_is_dropped_from_a_dict(self):
+        assert _adapter({"a": _PlainJSON(None), "b": 1}) == {"b": 1}
+
+    def test_siblings_keep_the_wire_adaption(self):
+        assert _adapter({"p": _PlainJSON(True), "q": True}) == {
+            "p": True,
+            "q": 1,
+        }
+
+    @pytest.mark.parametrize(
+        "value", [float("nan"), float("inf"), Decimal("-Inf")]
+    )
+    def test_non_finite_raises(self, value):
+        with pytest.raises(_NonFiniteNumber):
+            _adapter(_PlainJSON({"x": [value]}))
 
 
 class TestClear:

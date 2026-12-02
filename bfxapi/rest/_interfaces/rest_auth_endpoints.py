@@ -1,9 +1,15 @@
-from decimal import Decimal
+from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, cast, get_args
 
+from bfxapi._utils.json_encoder import (
+    _NonFiniteNumber,
+    _plain_decimal,
+    _PlainJSON,
+)
 from bfxapi.rest._interface import Interface
 from bfxapi.rest._limits import clamp_limit
-from bfxapi.rest.exceptions import GenericError
+from bfxapi.rest.exceptions import GenericError, NonFiniteNumberError
 from bfxapi.types import (
     AccountSummary,
     Alert,
@@ -57,6 +63,34 @@ def _slot(data: Any, *path: int) -> Any:
             return None
         data = data[index]
     return data
+
+
+def _plain_bool(value: bool | None) -> _PlainJSON | None:
+    """A field Bitfinex documents as a JSON boolean: sent as true/false.
+
+    The body encoder sends a bare bool as 1/0 (the convention of fields such
+    as ``all`` in cancel order multi); the marker opts this one field out.
+    None stays None, so the field is still dropped when unset.
+    """
+    return None if value is None else _PlainJSON(value)
+
+
+def _alert_price(price: str | float | Decimal) -> str:
+    """``price`` as alert keys print it: ``600.0`` -> ``600``."""
+    if isinstance(price, str):
+        try:
+            number = Decimal(price.strip())
+        except InvalidOperation:
+            return price
+        if not number.is_finite():
+            return price
+        return _plain_decimal(number)
+    if isinstance(price, int) and not isinstance(price, bool):
+        return str(price)
+    try:
+        return _plain_decimal(price)
+    except _NonFiniteNumber as e:
+        raise NonFiniteNumberError(str(e), value=e.value) from e
 
 
 OrderMultiOp = Literal["on", "oc", "oc_multi", "ou"]
@@ -113,11 +147,11 @@ class RestAuthEndpoints(Interface):
     def get_login_history(
         self,
         *,
-        start: str | None = None,
-        end: str | None = None,
+        start: int | str | None = None,
+        end: int | str | None = None,
         limit: int | None = None,
     ) -> list[LoginHistory]:
-        """Past logins; ``limit`` max 250."""
+        """Past logins; ``limit`` max 250. ``start``/``end`` in ms."""
         limit = clamp_limit("get_login_history", limit)
         return [
             serializers.LoginHistory.parse(*sub_data)
@@ -207,10 +241,14 @@ class RestAuthEndpoints(Interface):
     def delete_alert(self, symbol: str, price: str | float | Decimal) -> bool:
         """Delete the price alert on ``symbol`` at ``price``.
 
-        ``price`` goes into the path as written, so pass it as it appears in
-        the alert's ``info`` (``"price:tETHUSD:220"`` -> ``"220"``).
+        Alert keys (``Alert.info``, ``"price:tETHUSD:220"``) carry the price
+        as a plain number, so ``price`` is normalised to match: ``600``,
+        ``600.0``, ``"600.0"`` and ``Decimal("600.0")`` all address
+        ``price:...:600``. A string that is not a number goes in as written.
         """
-        data = self._m.post(f"auth/w/alert/price:{symbol}:{price}/del")
+        data = self._m.post(
+            f"auth/w/alert/price:{symbol}:{_alert_price(price)}/del"
+        )
         if (
             not isinstance(data, list)
             or len(data) == 0
@@ -231,9 +269,16 @@ class RestAuthEndpoints(Interface):
 
     def set_settings(self, settings: dict[str, Any]) -> Notification[list[Any]]:
         """Create or overwrite custom settings; every key must match
-        ``/^api:[A-Za-z0-9_-]*$/``. ``data`` is ``[number_of_settings]``."""
+        ``/^api:[A-Za-z0-9_-]*$/``. ``data`` is ``[number_of_settings]``.
+
+        Values go out as plain JSON, not through the order-field encoding:
+        bools stay ``true``/``false``, numbers stay numbers (a Decimal as an
+        int or float), None stays ``null``. NaN or an infinity raises
+        NonFiniteNumberError (a ValueError) before the request is sent.
+        """
+        body = {"settings": _PlainJSON(settings)}
         return _Notification[list[Any]](None).parse(
-            *self._m.post("auth/w/settings/set", body={"settings": settings})
+            *self._m.post("auth/w/settings/set", body=body)
         )
 
     def delete_settings(self, keys: list[str]) -> Notification[list[Any]]:
@@ -401,11 +446,16 @@ class RestAuthEndpoints(Interface):
                 f"submit_order_multi takes 1 to {_ORDER_MULTI_MAX_OPS} ops, "
                 f"got {len(ops)}"
             )
-        for name, _ in ops:
+        for name, params in ops:
             if name not in _ORDER_MULTI_OPS:
                 raise ValueError(
                     f"submit_order_multi: unknown op {name!r}; expected one "
                     f"of {sorted(_ORDER_MULTI_OPS)}"
+                )
+            if not isinstance(params, Mapping):
+                raise ValueError(
+                    f"submit_order_multi: op {name!r} params must be a dict, "
+                    f"got {type(params).__name__}"
                 )
 
         body = {"ops": [[name, params] for name, params in ops]}
@@ -451,8 +501,8 @@ class RestAuthEndpoints(Interface):
         symbol: str,
         *,
         ids: list[int] | None = None,
-        start: str | None = None,
-        end: str | None = None,
+        start: int | str | None = None,
+        end: int | str | None = None,
         limit: int | None = None,
     ) -> list[OtcOrder]:
         """Historic OTC orders on ``symbol``; ``limit`` max 500."""
@@ -915,10 +965,12 @@ class RestAuthEndpoints(Interface):
             "payment_id": payment_id,
             "fee_deduct": fee_deduct,
             "note": note,
-            "travel_rule_tos": travel_rule_tos,
+            # Documented as JSON booleans, so sent as true/false rather
+            # than the 1/0 the body encoder gives other bool fields.
+            "travel_rule_tos": _plain_bool(travel_rule_tos),
             "vasp_did": vasp_did,
             "vasp_name": vasp_name,
-            "beneficiary_self": beneficiary_self,
+            "beneficiary_self": _plain_bool(beneficiary_self),
             "dest_firstname": dest_firstname,
             "dest_lastname": dest_lastname,
             "dest_corp_name": dest_corp_name,
