@@ -2,6 +2,7 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from bfxapi.rest._interface import Interface
+from bfxapi.rest._limits import clamp_limit
 from bfxapi.rest.exceptions import GenericError
 from bfxapi.types import (
     AccountSummary,
@@ -136,6 +137,7 @@ class RestAuthEndpoints(Interface):
         limit: int | None = None,
     ) -> list[AuditHistory]:
         """Account changelog (the docs' "Changelog"); ``limit`` max 500."""
+        limit = clamp_limit("get_audit_history", limit)
         return [
             serializers.AuditHistory.parse(*sub_data)
             for sub_data in self._m.post(
@@ -305,6 +307,7 @@ class RestAuthEndpoints(Interface):
         else:
             endpoint = f"auth/r/orders/{symbol}/hist"
 
+        limit = clamp_limit("get_orders_history", limit)
         body = {"id": ids, "start": start, "end": end, "limit": limit}
 
         return [
@@ -332,6 +335,7 @@ class RestAuthEndpoints(Interface):
         else:
             endpoint = f"auth/r/trades/{symbol}/hist"
 
+        limit = clamp_limit("get_trades_history", limit)
         body = {"sort": sort, "start": start, "end": end, "limit": limit}
 
         return [
@@ -354,6 +358,7 @@ class RestAuthEndpoints(Interface):
         else:
             endpoint = f"auth/r/ledgers/{currency}/hist"
 
+        limit = clamp_limit("get_ledgers", limit)
         body: dict[str, Any] = {
             "category": category,
             "start": start,
@@ -430,6 +435,7 @@ class RestAuthEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> list[PositionHistory]:
+        limit = clamp_limit("get_positions_history", limit)
         return [
             serializers.PositionHistory.parse(*sub_data)
             for sub_data in self._m.post(
@@ -445,6 +451,7 @@ class RestAuthEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> list[PositionSnapshot]:
+        limit = clamp_limit("get_positions_snapshot", limit)
         return [
             serializers.PositionSnapshot.parse(*sub_data)
             for sub_data in self._m.post(
@@ -462,6 +469,7 @@ class RestAuthEndpoints(Interface):
         limit: int | None = None,
     ) -> list[PositionAudit]:
         # The API field is `id` (array of position ids); `ids` was ignored.
+        limit = clamp_limit("get_positions_audit", limit)
         body = {"id": ids, "start": start, "end": end, "limit": limit}
 
         return [
@@ -596,6 +604,7 @@ class RestAuthEndpoints(Interface):
         else:
             endpoint = f"auth/r/funding/offers/{symbol}/hist"
 
+        limit = clamp_limit("get_funding_offers_history", limit)
         return [
             serializers.FundingOffer.parse(*sub_data)
             for sub_data in self._m.post(
@@ -629,6 +638,7 @@ class RestAuthEndpoints(Interface):
         else:
             endpoint = f"auth/r/funding/loans/{symbol}/hist"
 
+        limit = clamp_limit("get_funding_loans_history", limit)
         return [
             serializers.FundingLoan.parse(*sub_data)
             for sub_data in self._m.post(
@@ -662,6 +672,7 @@ class RestAuthEndpoints(Interface):
         else:
             endpoint = f"auth/r/funding/credits/{symbol}/hist"
 
+        limit = clamp_limit("get_funding_credits_history", limit)
         return [
             serializers.FundingCredit.parse(*sub_data)
             for sub_data in self._m.post(
@@ -683,6 +694,7 @@ class RestAuthEndpoints(Interface):
         else:
             endpoint = f"auth/r/funding/trades/{symbol}/hist"
 
+        limit = clamp_limit("get_funding_trades_history", limit)
         body = {"sort": sort, "start": start, "end": end, "limit": limit}
 
         return [
@@ -770,6 +782,7 @@ class RestAuthEndpoints(Interface):
         else:
             endpoint = f"auth/r/movements/{currency}/hist"
 
+        limit = clamp_limit("get_movements", limit)
         body: dict[str, Any] = {"start": start, "end": end, "limit": limit}
 
         # Sent only when asked for, so the default request body is unchanged.

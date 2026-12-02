@@ -194,3 +194,11 @@ class ApiRateLimitError(RateLimitError, UnexpectedApiError):
     the `RuntimeError` this code raised before."""
 
     pass
+
+
+class LimitClampedWarning(UserWarning):
+    """A ``limit`` above the endpoint's documented maximum was lowered to it.
+
+    Issued once per reader method per process; the message names the docs
+    page the maximum comes from. Filter it with the ``warnings`` module.
+    """

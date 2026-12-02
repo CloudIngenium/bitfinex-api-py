@@ -163,6 +163,20 @@ class TestSubscribeFrames:
 
         assert websocket.events[0]["subId"] == "mine"
 
+    @pytest.mark.parametrize("length", ["1", "25", "100", "250"])
+    async def test_every_documented_book_length_reaches_the_wire(self, length):
+        """docs.bitfinex.com/reference/ws-public-books: len is one of
+        "1", "25", "100", "250" (read 2026-12-02)."""
+        bucket, _, _ = make_bucket()
+        websocket = FakeWebSocket()
+        bucket._websocket = websocket
+
+        await bucket.subscribe(
+            "book", symbol="tBTCUSD", prec="P0", freq="F0", len=length
+        )
+
+        assert websocket.events[0]["len"] == length
+
     async def test_unsubscribe_targets_the_confirmed_channel_id(self, connect):
         bucket, _, _ = make_bucket()
         connect(FakeWebSocket(incoming=[subscribed_frame(42, "abc")]))
@@ -253,6 +267,36 @@ class TestMessageLoop:
         await bucket.start()
 
         assert [e[0] for e in captured] == ["subscribed"]
+
+    async def test_heartbeat_emits_the_heartbeat_event(self, connect):
+        """bitfinexcom/bitfinex-api-py#252: `[chanId, "hb"]` is exposed as
+        the opt-in `heartbeat` event, carrying the channel's subscription."""
+        bucket, emitter, captured = make_bucket()
+        emitter.on("heartbeat", lambda *a: captured.append(("heartbeat", *a)))
+        connect(
+            FakeWebSocket(
+                incoming=[
+                    subscribed_frame(42, "abc"),
+                    json.dumps([42, "hb"]),
+                    json.dumps([42, _TICKER_STREAM]),
+                    json.dumps([999, "hb"]),
+                ]
+            )
+        )
+        bucket._websocket = FakeWebSocket()
+        await bucket.subscribe("ticker", sub_id="abc", symbol="tBTCUSD")
+        await bucket.start()
+
+        heartbeats = [e for e in captured if e[0] == "heartbeat"]
+        assert len(heartbeats) == 1, "an unknown channel's hb is dropped"
+        (_, subscription) = heartbeats[0]
+        assert subscription["sub_id"] == "abc"
+        assert subscription["channel"] == "ticker"
+        assert [e[0] for e in captured] == [
+            "subscribed",
+            "heartbeat",
+            "t_ticker_update",
+        ]
 
     async def test_payload_for_an_unknown_channel_is_dropped(self, connect):
         bucket, _, captured = make_bucket()

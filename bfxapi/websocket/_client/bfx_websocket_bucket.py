@@ -138,12 +138,15 @@ class BfxWebSocketBucket(Connection):
                         )
 
                 if isinstance(message, list):
-                    if (
-                        (chan_id := cast(int, message[0]))
-                        and (subscription := self.__subscriptions.get(chan_id))
-                        and (message[1] != Connection._HEARTBEAT)
+                    if (chan_id := cast(int, message[0])) and (
+                        subscription := self.__subscriptions.get(chan_id)
                     ):
-                        self.__handler.handle(subscription, message[1:])
+                        if message[1] == Connection._HEARTBEAT:
+                            # Opt-in liveness signal (upstream issue #252);
+                            # never reaches the channel handlers.
+                            self.__event_emitter.emit("heartbeat", subscription)
+                        else:
+                            self.__handler.handle(subscription, message[1:])
 
     async def __on_subscribed(self, message: dict[str, Any]) -> None:
         chan_id = cast(int, message["chan_id"])
