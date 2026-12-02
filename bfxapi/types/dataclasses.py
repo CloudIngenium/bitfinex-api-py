@@ -762,4 +762,64 @@ class OtcOrder(_Type):
     tif: int | None
 
 
+@dataclass
+class WalletHistory(_Type):
+    """One historic wallet balance (``auth/r/wallets/hist``); the Node
+    fork's ``WalletHist``."""
+
+    wallet_type: str
+    currency: str
+    balance: float
+    unsettled_interest: float
+    available_balance: float
+    mts_update: int
+
+
+@dataclass
+class CoreSetting(_Type):
+    """One core (platform) setting (``auth/r/settings/core``); the Node
+    fork's ``CoreSettings``."""
+
+    key: str
+    #: The setting's value as received (a string, number or list).
+    value: Any
+
+
+@dataclass
+class WeightedAverages(_Type):
+    """Weighted average buy and sell prices of the account's trades on one
+    symbol (``auth/r/trades/calc``); the Node fork's ``WeightedAverages``.
+    """
+
+    trade_count: int
+    sum_buying_spent: float
+    sum_buying_amount: float
+    sum_selling_spent: float
+    sum_selling_amount: float
+    buying_weighted_price: float
+    selling_weighted_price: float
+    first_trade_mts: int
+    last_trade_mts: int
+
+
+@dataclass
+class LightningInvoicePayment(_Type):
+    """One Lightning Network invoice or payment
+    (``auth/r/ext/invoice/payments``)."""
+
+    payment_hash: str
+    created_at: int
+    #: Optional in the docs; None when absent.
+    invoice_expiry: int | None
+    invoice: str
+    recipient_pub_key: str
+    #: Optional in the docs; None when absent.
+    memo: str | None
+    #: As received (Bitfinex documents no number type).
+    amount: Any
+    #: As received (Bitfinex documents no number type).
+    bfx_amount: Any
+    state: str
+
+
 # endregion

@@ -198,11 +198,23 @@ class NotFoundError(InvalidResponseError):
     path with an HTML error page. Usually a wrong or retired endpoint.
 
     Still the `InvalidResponseError` this reply raised before, with the
-    same message, attributes and transport state (a 4xx was refused, so
-    its outcome is never unknown). A 404 whose body is a Bitfinex
-    ``["error", code, msg]`` reply keeps that code's class. Mirrors the
-    Node fork's ``NotFoundError``.
+    same message and attributes. A 4xx was refused, so its outcome is never
+    unknown; and a wrong endpoint never recovers, so it is never
+    `retryable` (whatever the constructor is passed) and `is_retryable`
+    is False for it, on reads and writes alike. A 404 whose body is a
+    Bitfinex ``["error", code, msg]`` reply keeps that code's class.
+    Mirrors the Node fork's ``NotFoundError``.
     """
+
+    retryable: bool = False
+
+    def _set_transport_state(
+        self,
+        retryable: bool,
+        outcome_unknown: bool,
+        retry_after_ms: int | None,
+    ) -> None:
+        super()._set_transport_state(False, outcome_unknown, retry_after_ms)
 
 
 class UnexpectedApiError(BfxApiError, RuntimeError):
@@ -219,11 +231,18 @@ class AuthenticationError(UnexpectedApiError):
     an error code this client does not otherwise map, at HTTP 401 or 403.
 
     Still the `UnexpectedApiError` (a `RuntimeError`) these replies raised
-    before. Never `retryable`, except `NonceError`. Error 10100
+    before. Error 10100
     (``apikey: invalid``) still raises
     `bfxapi.exceptions.InvalidCredentialError`, as before; catch
     ``(InvalidCredentialError, AuthenticationError)`` for every auth
     failure. Mirrors the Node fork's ``AuthenticationError``.
+
+    Attributes:
+        retryable: Always False: the same key, signature or payload gets
+            the same rejection, so `is_retryable` is False for it too. The
+            one exception is the subclass `NonceError` (True: a fresh nonce
+            fixes it). Error 11010 at HTTP 401/403 stays `ApiRateLimitError`
+            (retryable), not an `AuthenticationError`.
     """
 
     retryable: bool = False

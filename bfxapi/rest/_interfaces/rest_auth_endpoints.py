@@ -1,3 +1,5 @@
+import dataclasses
+import re
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, cast, get_args
@@ -18,6 +20,8 @@ from bfxapi.rest.exceptions import (
     GenericError,
     NonFiniteNumberError,
     RefusedWriteError,
+    RequestParameterError,
+    UnexpectedReplyError,
 )
 from bfxapi.types import (
     AccountSummary,
@@ -25,6 +29,7 @@ from bfxapi.types import (
     AuditHistory,
     BalanceAvailable,
     BaseMarginInfo,
+    CoreSetting,
     DepositAddress,
     DepositAddressEntry,
     DerivativePositionCollateral,
@@ -37,6 +42,7 @@ from bfxapi.types import (
     FundingTrade,
     KeyPermission,
     Ledger,
+    LightningInvoicePayment,
     LightningNetworkInvoice,
     LoginHistory,
     Movement,
@@ -58,6 +64,8 @@ from bfxapi.types import (
     UserInfo,
     UserSetting,
     Wallet,
+    WalletHistory,
+    WeightedAverages,
     Withdrawal,
     serializers,
 )
@@ -144,6 +152,18 @@ RefusedWrites = Literal["raise", "raise_except_cancel", "return"]
 DEFAULT_REFUSED_WRITES: RefusedWrites = "raise_except_cancel"
 
 _REFUSED_WRITES_MODES: frozenset[str] = frozenset(get_args(RefusedWrites))
+
+LnxInvoicePaymentsAction = Literal[
+    "getPaymentsByUser",
+    "getInvoicesByUser",
+    "getInvoiceById",
+    "getPaymentById",
+]
+
+_LNX_ACTIONS: frozenset[str] = frozenset(get_args(LnxInvoicePaymentsAction))
+
+# A path segment the caller supplies: no "/", "?", "#", "..", or spaces.
+_PATH_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class RestAuthEndpoints(Interface):
@@ -1180,3 +1200,216 @@ class RestAuthEndpoints(Interface):
         return serializers.MovementInfo.parse(
             *self._m.post("auth/r/movements/info", body={"id": id})
         )
+
+    def get_wallets_history(
+        self, *, currency: str | None = None, end: int | None = None
+    ) -> list[WalletHistory]:
+        """Wallet balances as they stood at ``end`` (ms; default now),
+        optionally for one ``currency``. Node: ``walletsHistory``."""
+        return [
+            serializers.WalletHistory.parse(*sub_data)
+            for sub_data in self._m.post(
+                "auth/r/wallets/hist",
+                body={"currency": currency, "end": end},
+            )
+        ]
+
+    def get_core_settings(self, keys: list[str]) -> list[CoreSetting]:
+        """Core (platform) settings stored under ``keys``. Node:
+        ``getCoreSettings``."""
+        # Keys as sent: the values are platform-defined.
+        return [
+            serializers.CoreSetting.parse(*sub_data)
+            for sub_data in self._m.post(
+                "auth/r/settings/core", body={"keys": keys}, raw_keys=True
+            )
+        ]
+
+    def get_weighted_averages(
+        self,
+        *,
+        symbol: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+        limit: int | None = None,
+    ) -> WeightedAverages:
+        """Weighted average buy and sell prices of the account's trades on
+        ``symbol`` between ``start`` and ``end`` (ms). Node:
+        ``getWeightedAverages``."""
+        body = {"symbol": symbol, "start": start, "end": end, "limit": limit}
+        return serializers.WeightedAverages.parse(
+            *self._m.post("auth/r/trades/calc", body=body)
+        )
+
+    def get_performance(self, params: Mapping[str, Any] | None = None) -> Any:
+        """Daily account performance history (``auth/r/stats/perf:1D/hist``),
+        as received: Bitfinex documents no shape for it. ``params`` is sent
+        as the body unchanged. Node: ``performance``."""
+        return self._m.post(
+            "auth/r/stats/perf:1D/hist", body=dict(params or {})
+        )
+
+    def get_lnx_invoice_payments(
+        self,
+        action: LnxInvoicePaymentsAction,
+        *,
+        txid: str | None = None,
+        offset: int | None = None,
+    ) -> list[LightningInvoicePayment]:
+        """Lightning Network invoices or payments
+        (``auth/r/ext/invoice/payments``). Node: ``lnxInvoicePayments``.
+
+        ``getInvoicesByUser`` / ``getPaymentsByUser`` list them (``offset``
+        pages); ``getInvoiceById`` / ``getPaymentById`` read one by its
+        payment hash ``txid`` (required) and come back as a one-item list.
+
+        Raises:
+            RequestParameterError: an unknown ``action``, or a by-id action
+                without ``txid``; nothing is sent.
+            UnexpectedReplyError: the reply has not the documented shape.
+        """
+        if action not in _LNX_ACTIONS:
+            raise RequestParameterError(
+                f"action must be one of {sorted(_LNX_ACTIONS)}, got {action!r}"
+            )
+        by_id = action in ("getInvoiceById", "getPaymentById")
+        if by_id and not txid:
+            raise RequestParameterError(f"{action} requires txid")
+
+        query: dict[str, Any] = {}
+        if txid is not None:
+            query["txid"] = txid
+        if offset is not None:
+            query["offset"] = offset
+
+        reply = self._m.post(
+            "auth/r/ext/invoice/payments",
+            body={"action": action, "query": query},
+        )
+
+        if by_id:
+            rows: Any = [reply]
+        else:
+            key = "invoices" if action == "getInvoicesByUser" else "payments"
+            rows = reply.get(key) if isinstance(reply, dict) else None
+
+        if not isinstance(rows, list) or not all(
+            isinstance(row, dict) for row in rows
+        ):
+            raise UnexpectedReplyError(
+                f"Unexpected {action} reply: {reply!r}", raw=reply
+            )
+        return [_lnx_invoice_payment(row) for row in rows]
+
+    def get_recurring_algo_order(self, algo_order_id: str) -> Any:
+        """One recurring algorithmic order, as received. Node:
+        ``getRecurringAlgoOrder``.
+
+        Raises:
+            RequestParameterError: ``algo_order_id`` is empty or holds a
+                character other than letters, digits, ``-`` and ``_``; it
+                is a path segment, so nothing is sent.
+        """
+        if not _PATH_ID.fullmatch(algo_order_id):
+            raise RequestParameterError(
+                f"algo_order_id must match {_PATH_ID.pattern}, "
+                f"got {algo_order_id!r}"
+            )
+        return self._m.post(
+            f"auth/r/ext/recurring-ao/detail/{algo_order_id}", body={}
+        )
+
+    def get_recurring_algo_orders(
+        self, params: Mapping[str, Any] | None = None
+    ) -> Any:
+        """Recurring algorithmic orders, as received; ``params`` (e.g.
+        ``{"status": "active"}``) is sent as the body unchanged. Node:
+        ``getRecurringAlgoOrders``."""
+        return self._m.post(
+            "auth/r/ext/recurring-ao/list", body=dict(params or {})
+        )
+
+    def get_recurring_ao_orders(
+        self, params: Mapping[str, Any] | None = None
+    ) -> Any:
+        """Orders the recurring algorithmic orders placed, as received;
+        ``params`` (e.g. ``{"limit": 5}``) is sent as the body unchanged.
+        Node: ``getRecurringAoOrders``."""
+        return self._m.post(
+            "auth/r/ext/recurring-ao/order/list", body=dict(params or {})
+        )
+
+    def generate_token(
+        self,
+        scope: str,
+        *,
+        ttl: int | None = None,
+        caps: list[str] | None = None,
+        write_permission: bool | None = None,
+        cust_ip: str | None = None,
+    ) -> str:
+        """Generate an auth token (``auth/w/token``). Node:
+        ``generateToken``.
+
+        Args:
+            scope: Token scope; Bitfinex documents ``"api"``.
+            ttl: Lifetime in seconds (Bitfinex's default is 120).
+            caps: Permissions, among ``a``, ``o``, ``f``, ``s``, ``w``,
+                ``wd``, ``bp``.
+            write_permission: Grant write access for ``caps`` (required
+                for ``wd``). Sent as a JSON boolean.
+            cust_ip: The user's IP address (``_cust_ip``).
+
+        Returns:
+            The token string.
+
+        Raises:
+            RequestParameterError: ``scope`` is empty; nothing is sent.
+            RefusedWriteError: Bitfinex answered with an ERROR/FAILURE
+                notification (per ``refused_writes``).
+            UnexpectedReplyError: the reply is not ``[TOKEN]``.
+        """
+        if not scope:
+            raise RequestParameterError("scope param is required")
+        body = {
+            "scope": scope,
+            "ttl": ttl,
+            "caps": caps,
+            "writePermission": _plain_bool(write_permission),
+            "_cust_ip": cust_ip,
+        }
+        reply = self._write("auth/w/token", body=body)
+        if (
+            not isinstance(reply, list)
+            or len(reply) == 0
+            or not isinstance(reply[0], str)
+        ):
+            raise UnexpectedReplyError(
+                f"Unexpected token reply: {reply!r}", raw=reply
+            )
+        return reply[0]
+
+    def invalidate_auth_token(self, token: str) -> Any:
+        """Invalidate (revoke) an auth token (``auth/w/token/del``). Node:
+        ``invalidateAuthToken``.
+
+        Returns the reply as received: Bitfinex documents no shape for it.
+
+        Raises:
+            RequestParameterError: ``token`` is empty; nothing is sent.
+            RefusedWriteError: Bitfinex answered with an ERROR/FAILURE
+                notification (per ``refused_writes``).
+        """
+        if not token:
+            raise RequestParameterError("token param is required")
+        return self._write("auth/w/token/del", body={"token": token})
+
+
+def _lnx_invoice_payment(row: dict[str, Any]) -> LightningInvoicePayment:
+    """One documented invoice/payment object; unknown keys are ignored and
+    a missing key reads as None."""
+    values: dict[str, Any] = {
+        field.name: row.get(field.name)
+        for field in dataclasses.fields(LightningInvoicePayment)
+    }
+    return LightningInvoicePayment(**values)

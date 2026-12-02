@@ -100,6 +100,13 @@ MONETARY_FIELDS: frozenset[str] = frozenset(
         "base_currency_balance",
         "clamp_min",
         "clamp_max",
+        # WeightedAverages (auth/r/trades/calc)
+        "sum_buying_spent",
+        "sum_buying_amount",
+        "sum_selling_spent",
+        "sum_selling_amount",
+        "buying_weighted_price",
+        "selling_weighted_price",
     }
 )
 

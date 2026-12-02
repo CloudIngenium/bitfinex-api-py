@@ -66,6 +66,9 @@ __serializers__ = [
     "UserSetting",
     "DepositAddressEntry",
     "OtcOrder",
+    "WalletHistory",
+    "CoreSetting",
+    "WeightedAverages",
 ]
 
 # region Serializer definitions for types of public use
@@ -1036,6 +1039,47 @@ OtcOrder = generate_labeler_serializer(
         "tif",
     ],
     optional_tail=1,
+)
+
+# The Node fork's WalletHist: MTS_UPDATE at [6], [5] unused.
+WalletHistory = generate_labeler_serializer(
+    name="WalletHistory",
+    klass=dataclasses.WalletHistory,
+    labels=[
+        "wallet_type",
+        "currency",
+        "balance",
+        "unsettled_interest",
+        "available_balance",
+        "_PLACEHOLDER",
+        "mts_update",
+    ],
+)
+
+CoreSetting = generate_labeler_serializer(
+    name="CoreSetting",
+    klass=dataclasses.CoreSetting,
+    labels=["key", "value"],
+)
+
+# The Node fork's WeightedAverages field indexes.
+WeightedAverages = generate_labeler_serializer(
+    name="WeightedAverages",
+    klass=dataclasses.WeightedAverages,
+    labels=[
+        "trade_count",
+        "sum_buying_spent",
+        "sum_buying_amount",
+        "_PLACEHOLDER",
+        "sum_selling_spent",
+        "sum_selling_amount",
+        "_PLACEHOLDER",
+        "buying_weighted_price",
+        "selling_weighted_price",
+        "_PLACEHOLDER",
+        "first_trade_mts",
+        "last_trade_mts",
+    ],
 )
 
 # endregion
