@@ -1,6 +1,8 @@
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any
+
+from bfxapi._utils.order_multi import OrderMultiOp, order_multi_ops
 
 _Handler = Callable[[str, Any], Awaitable[None]]
 
@@ -100,6 +102,28 @@ class BfxWebSocketInputs:
     ) -> None:
         await self.__handle_websocket_input(
             "oc_multi", {"id": id, "cid": cid, "gid": gid, "all": all}
+        )
+
+    async def submit_order_multi(
+        self, ops: Sequence[tuple[OrderMultiOp, Mapping[str, Any]]]
+    ) -> None:
+        """Send 1 to 75 order operations as one ``ox_multi`` input.
+
+        Each op is ``(name, params)``, as in REST ``submit_order_multi``:
+        ``"on"`` submits (the `submit_order` fields), ``"oc"`` cancels
+        (``id``, or ``cid`` and ``cid_date``), ``"oc_multi"`` cancels many
+        (``id``/``cid``/``gid`` lists or ``all``) and ``"ou"`` updates (the
+        `update_order` fields). A ``None`` param is dropped, as in the other
+        inputs.
+
+        Raises ValueError and sends nothing when the batch is empty or over
+        75 ops, an op is unknown or its params are not a mapping. Returning
+        means the frame was sent, not that any op was applied: Bitfinex
+        confirms or refuses each op through its own ``n`` notification and
+        order events.
+        """
+        await self.__handle_websocket_input(
+            "ox_multi", order_multi_ops("submit_order_multi", ops)
         )
 
     async def submit_funding_offer(

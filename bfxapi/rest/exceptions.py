@@ -152,6 +152,17 @@ class NetworkError(BfxApiError):
         self.retry_after_ms = retry_after_ms
 
 
+class UnexpectedReplyError(BfxApiError, ValueError):
+    """A reply decoded as JSON but did not have the shape the endpoint
+    documents (``ext/vasps`` answering an object, or no row parsing).
+
+    Still a `ValueError`, which is what the same failure raised before.
+
+    Attributes:
+        raw: The decoded reply.
+    """
+
+
 class InvalidResponseError(NetworkError, requests.exceptions.JSONDecodeError):
     """The reply body is not JSON (a proxy's HTML error page, an empty body).
 

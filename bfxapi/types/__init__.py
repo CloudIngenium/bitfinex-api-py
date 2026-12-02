@@ -56,6 +56,7 @@ from .dataclasses import (
     Transfer,
     UserInfo,
     UserSetting,
+    Vasp,
     Wallet,
     Withdrawal,
 )
@@ -120,6 +121,7 @@ __all__ = [
     "Transfer",
     "UserInfo",
     "UserSetting",
+    "Vasp",
     "Wallet",
     "Withdrawal",
     "_Notification",

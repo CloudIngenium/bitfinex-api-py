@@ -1,10 +1,11 @@
+import warnings
 from decimal import Decimal
 from typing import Any, Literal, cast
 
 from bfxapi._utils.json_encoder import _NonFiniteNumber, _plain_decimal
 from bfxapi.rest._interface import Interface
-from bfxapi.rest._limits import clamp_limit
-from bfxapi.rest.exceptions import NonFiniteNumberError
+from bfxapi.rest._limits import _PACKAGE_DIR, clamp_limit
+from bfxapi.rest.exceptions import NonFiniteNumberError, UnexpectedReplyError
 from bfxapi.types import (
     Candle,
     DerivativesStatus,
@@ -26,6 +27,7 @@ from bfxapi.types import (
     TradingPairRawBook,
     TradingPairTicker,
     TradingPairTrade,
+    Vasp,
     serializers,
 )
 
@@ -533,3 +535,49 @@ class RestPublicEndpoints(Interface):
         return serializers.FxRate.parse(
             *self._m.post("calc/fx", body={"ccy1": ccy1, "ccy2": ccy2})
         )
+
+    def get_vasps(self) -> list[Vasp]:
+        """Virtual asset service providers known to Bitfinex.
+
+        Public, unauthenticated. Pick the destination provider here for a
+        Travel Rule withdrawal: its ``id`` (a DID) is ``vasp_did`` and its
+        ``name`` is ``vasp_name`` in ``submit_wallet_withdrawal``.
+
+        Each row is an object with a string ``id`` and ``name``; other keys
+        are ignored. A row without them is skipped with a `UserWarning`
+        naming its index. Raises `UnexpectedReplyError` (a `ValueError`)
+        when the reply is not a list, or is a non-empty list in which no
+        row parses.
+        """
+        data = self._m.get("ext/vasps")
+
+        if not isinstance(data, list):
+            raise UnexpectedReplyError(
+                f"ext/vasps: expected a list, got {type(data).__name__}",
+                raw=data,
+            )
+
+        vasps: list[Vasp] = []
+        for index, row in enumerate(data):
+            if not (
+                isinstance(row, dict)
+                and isinstance(row.get("id"), str)
+                and isinstance(row.get("name"), str)
+            ):
+                warnings.warn(
+                    f"ext/vasps: skipped row {index}: expected an object "
+                    f"with string 'id' and 'name', got {row!r}",
+                    UserWarning,
+                    stacklevel=2,
+                    skip_file_prefixes=(_PACKAGE_DIR,),
+                )
+                continue
+            vasps.append(serializers.Vasp.parse(row["id"], row["name"]))
+
+        if data and not vasps:
+            raise UnexpectedReplyError(
+                f"ext/vasps: none of the {len(data)} rows is an object with "
+                "string 'id' and 'name'",
+                raw=data,
+            )
+        return vasps

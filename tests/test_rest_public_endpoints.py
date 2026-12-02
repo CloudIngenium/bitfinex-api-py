@@ -7,6 +7,7 @@ from bfxapi.rest._interfaces.rest_public_endpoints import (
     RestPublicEndpoints,
     _candle_key,
 )
+from bfxapi.rest.exceptions import UnexpectedReplyError
 from bfxapi.types import (
     Candle,
     DerivativesStatus,
@@ -28,6 +29,7 @@ from bfxapi.types import (
     TradingPairRawBook,
     TradingPairTicker,
     TradingPairTrade,
+    Vasp,
 )
 from bfxapi.websocket.subscriptions import Book
 
@@ -854,3 +856,121 @@ class TestFxRate:
             "calc/fx", body={"ccy1": "EUR", "ccy2": "USD"}
         )
         assert isinstance(result, FxRate)
+
+
+# First three rows of GET https://api-pub.bitfinex.com/v2/ext/vasps,
+# captured unauthenticated on 2026-12-02 (2305 rows, every one exactly
+# {"id": str, "name": str}).
+_VASPS_REPLY = [
+    {"id": "did:ethr:0xdf41ef7dcb92ab5aed72e284db3766ace5026948", "name": "1Money (US)"},
+    {"id": "did:ethr:0xfeb4f99829a9acdf52979abee87e83addf22a7e1", "name": "1xBet"},
+    {"id": "did:ethr:0x5d598bbc15fd01dce280ac65d8d3a9b8b748d202", "name": "1xSlots"},
+]  # fmt: skip
+
+
+class TestVasps:
+    def test_get_vasps(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.get.return_value = _VASPS_REPLY
+        result = ep.get_vasps()
+        mock_m.get.assert_called_once_with("ext/vasps")
+        assert result == [
+            Vasp(
+                id="did:ethr:0xdf41ef7dcb92ab5aed72e284db3766ace5026948",
+                name="1Money (US)",
+            ),
+            Vasp(
+                id="did:ethr:0xfeb4f99829a9acdf52979abee87e83addf22a7e1",
+                name="1xBet",
+            ),
+            Vasp(
+                id="did:ethr:0x5d598bbc15fd01dce280ac65d8d3a9b8b748d202",
+                name="1xSlots",
+            ),
+        ]
+
+    def test_get_vasps_empty(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.get.return_value = []
+        assert ep.get_vasps() == []
+
+    def test_get_vasps_ignores_extra_keys(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.get.return_value = [
+            {"id": "did:ethr:0x1", "name": "X", "country": "PA"}
+        ]
+        assert ep.get_vasps() == [Vasp(id="did:ethr:0x1", name="X")]
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            {"id": "did:ethr:0x1", "name": "X"},
+            "did:ethr:0x1",
+            None,
+        ],
+    )
+    def test_get_vasps_rejects_a_reply_that_is_not_a_list(self, reply):
+        ep, mock_m = _make_endpoint()
+        mock_m.get.return_value = reply
+        with pytest.raises(UnexpectedReplyError, match="ext/vasps") as info:
+            ep.get_vasps()
+        assert info.value.raw is reply
+
+    @pytest.mark.parametrize(
+        "bad_row",
+        [
+            ["did:ethr:0x1", "X"],
+            {"name": "X"},
+            {"id": "did:ethr:0x1"},
+            {"id": None, "name": "X"},
+            {"id": "did:ethr:0x1", "name": 7},
+        ],
+    )
+    def test_get_vasps_skips_a_bad_row_with_a_warning(self, bad_row):
+        ep, mock_m = _make_endpoint()
+        mock_m.get.return_value = [_VASPS_REPLY[0], bad_row, _VASPS_REPLY[1]]
+        with pytest.warns(UserWarning, match=r"ext/vasps: skipped row 1\b"):
+            result = ep.get_vasps()
+        assert [v.name for v in result] == ["1Money (US)", "1xBet"]
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            [["did:ethr:0x1", "X"]],
+            [{"name": "X"}, {"id": None, "name": "X"}],
+        ],
+    )
+    def test_get_vasps_raises_when_no_row_parses(self, reply):
+        ep, mock_m = _make_endpoint()
+        mock_m.get.return_value = reply
+        with (
+            pytest.warns(UserWarning, match=r"skipped row \d") as caught,
+            pytest.raises(UnexpectedReplyError, match="none of the") as info,
+        ):
+            ep.get_vasps()
+        assert info.value.raw is reply
+        assert [
+            f"skipped row {i}:" in str(w.message) for i, w in enumerate(caught)
+        ] == [True] * len(reply)
+
+    def test_unexpected_reply_error_keeps_old_bases(self):
+        from bfxapi import UnexpectedReplyError as Exported
+        from bfxapi.rest import UnexpectedReplyError as RestExported
+        from bfxapi.rest.exceptions import BfxApiError
+
+        assert Exported is UnexpectedReplyError is RestExported
+        assert issubclass(UnexpectedReplyError, ValueError)
+        assert issubclass(UnexpectedReplyError, BfxApiError)
+
+    def test_client_routes_get_vasps_to_the_public_path(self):
+        from unittest.mock import patch
+
+        from bfxapi import Client
+
+        with patch(
+            "bfxapi.rest._interface.middleware.Middleware.get",
+            return_value=[_VASPS_REPLY[0]],
+        ) as get:
+            result = Client().rest.public.get_vasps()
+        get.assert_called_once_with("ext/vasps")
+        assert result[0].name == "1Money (US)"

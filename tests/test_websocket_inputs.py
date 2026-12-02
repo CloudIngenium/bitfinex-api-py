@@ -1,4 +1,7 @@
+from types import MappingProxyType
 from unittest.mock import AsyncMock
+
+import pytest
 
 from bfxapi.websocket._client.bfx_websocket_inputs import BfxWebSocketInputs
 
@@ -214,3 +217,75 @@ class TestCalc:
         inputs, handler = _make_inputs()
         await inputs.calc()
         handler.assert_awaited_once_with("calc", [])
+
+
+class TestSubmitOrderMulti:
+    async def test_sends_ops_as_one_ox_multi_input(self):
+        inputs, handler = _make_inputs()
+        on = {
+            "type": "EXCHANGE LIMIT",
+            "symbol": "tBTCUSD",
+            "amount": "0.1",
+            "price": "30000",
+        }
+        await inputs.submit_order_multi(
+            [
+                ("on", on),
+                ("oc", {"id": 1}),
+                ("oc_multi", {"id": [2, 3]}),
+                ("ou", {"id": 4, "price": "31000"}),
+            ]
+        )
+        handler.assert_awaited_once_with(
+            "ox_multi",
+            [
+                ["on", on],
+                ["oc", {"id": 1}],
+                ["oc_multi", {"id": [2, 3]}],
+                ["ou", {"id": 4, "price": "31000"}],
+            ],
+        )
+
+    async def test_copies_each_mapping_into_a_dict(self):
+        inputs, handler = _make_inputs()
+        await inputs.submit_order_multi([("oc", MappingProxyType({"id": 1}))])
+        _, data = handler.await_args.args
+        assert data == [["oc", {"id": 1}]]
+        assert type(data[0][1]) is dict
+
+    async def test_rejects_unknown_op(self):
+        inputs, handler = _make_inputs()
+        with pytest.raises(ValueError, match="unknown op"):
+            await inputs.submit_order_multi([("oc_all", {})])  # type: ignore[list-item]
+        handler.assert_not_awaited()
+
+    @pytest.mark.parametrize("params", [None, [("id", 1)], "id=1", 7])
+    async def test_rejects_non_mapping_params(self, params):
+        inputs, handler = _make_inputs()
+        with pytest.raises(ValueError, match="params"):
+            await inputs.submit_order_multi([("oc", params)])
+        handler.assert_not_awaited()
+
+    async def test_rejects_empty_and_over_75(self):
+        inputs, handler = _make_inputs()
+        with pytest.raises(ValueError, match="1 to 75"):
+            await inputs.submit_order_multi([])
+        with pytest.raises(ValueError, match="1 to 75"):
+            await inputs.submit_order_multi(
+                [("oc", {"id": i}) for i in range(76)]
+            )
+        handler.assert_not_awaited()
+
+    async def test_bad_op_late_in_the_batch_sends_nothing(self):
+        inputs, handler = _make_inputs()
+        ops = [("oc", {"id": i}) for i in range(10)]
+        ops.append(("nope", {}))
+        with pytest.raises(ValueError, match="unknown op"):
+            await inputs.submit_order_multi(ops)  # type: ignore[arg-type]
+        handler.assert_not_awaited()
+
+    async def test_accepts_75(self):
+        inputs, handler = _make_inputs()
+        await inputs.submit_order_multi([("oc", {"id": i}) for i in range(75)])
+        _, data = handler.await_args.args
+        assert len(data) == 75

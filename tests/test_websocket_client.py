@@ -343,6 +343,33 @@ class TestAuthenticatedActions:
         assert (channel, event, placeholder) == (0, "oc", None)
         assert data["id"] == 123
 
+    async def test_order_multi_sends_one_ox_multi_frame(self):
+        client, _ = make_client()
+        websocket = FakeWebSocket()
+        client._websocket = websocket
+        client._authentication = True
+
+        await client.inputs.submit_order_multi(
+            [
+                ("oc", {"id": 1, "cid": None}),
+                ("ou", {"id": 2, "price": 31000.5, "flags": True}),
+            ]
+        )
+
+        # None is dropped, a float goes out as a decimal string and a bool
+        # as 1/0: the same wire adaption as every other input.
+        assert websocket.events == [
+            [
+                0,
+                "ox_multi",
+                None,
+                [
+                    ["oc", {"id": 1}],
+                    ["ou", {"id": 2, "price": "31000.5", "flags": 1}],
+                ],
+            ]
+        ]
+
 
 class TestMessageLoop:
     async def test_open_is_emitted_before_the_first_frame(self, connect_each):
