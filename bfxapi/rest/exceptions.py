@@ -6,6 +6,11 @@ clause keeps catching it. `UnexpectedApiError` is still a `RuntimeError`,
 `InvalidResponseError` is still a `requests.exceptions.JSONDecodeError`,
 and `NonFiniteNumberError` is both a `RequestParameterError` and a
 `ValueError`.
+
+The one deliberate exception is `RefusedWriteError`: the same failure (a
+write answered HTTP 200 with an ERROR/FAILURE notification) raised nothing
+before, so raising it is a breaking change. The ``refused_writes`` option of
+`bfxapi.Client` (``"return"``) restores the old behaviour.
 """
 
 import re

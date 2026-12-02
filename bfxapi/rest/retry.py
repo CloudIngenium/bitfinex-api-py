@@ -63,22 +63,22 @@ _NEVER_CONNECTED = (ConnectionRefusedError, requests.exceptions.ConnectTimeout)
 
 
 def _refused_write_in_chain(error: BaseException) -> bool:
-    """True when ``error``, or an exception it was raised from or while
-    handling (``__cause__`` / ``__context__``), is a `RefusedWriteError`:
-    Bitfinex answered and refused, so a caller's wrapper exception must not
-    turn that into a retry."""
+    """True when ``error``, or an exception it explicitly wraps
+    (``raise X from refusal``, followed through ``__cause__``), is a
+    `RefusedWriteError`: Bitfinex answered and refused, so a caller's
+    wrapper must not turn that into a retry.
+
+    ``__context__`` is not followed: an error raised while handling a
+    refusal (a 429 on a re-read, a nonce error on a smaller resubmit) is a
+    new failure and keeps its own retry verdict.
+    """
     seen: set[int] = set()
-    pending: list[BaseException] = [error]
-    while pending:
-        current = pending.pop()
-        if id(current) in seen:
-            continue
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
         seen.add(id(current))
         if isinstance(current, RefusedWriteError):
             return True
-        for linked in (current.__cause__, current.__context__):
-            if linked is not None:
-                pending.append(linked)
+        current = current.__cause__
     return False
 
 

@@ -9,8 +9,15 @@ import pytest
 
 from bfxapi import Client
 from bfxapi.rest import BfxRestInterface
-from bfxapi.rest._interfaces.rest_auth_endpoints import RestAuthEndpoints
-from bfxapi.rest.exceptions import BfxApiError, RefusedWriteError
+from bfxapi.rest._interfaces.rest_auth_endpoints import (
+    DEFAULT_REFUSED_WRITES,
+    RestAuthEndpoints,
+)
+from bfxapi.rest.exceptions import (
+    BfxApiError,
+    RateLimitError,
+    RefusedWriteError,
+)
 from bfxapi.rest.retry import (
     async_retry_with_backoff,
     is_retryable,
@@ -328,6 +335,26 @@ class TestOrderMulti:
         assert result.status == "SUCCESS"
         assert [op.status for op in result.data] == ["SUCCESS", "ERROR"]
 
+    def test_oc_multi_all_is_a_cancel_under_the_default(self) -> None:
+        ep, m = _endpoint()
+        m.post.return_value = _note(
+            [], "ERROR", kind="ox_multi-req", text="Order not found."
+        )
+
+        result = ep.submit_order_multi([("oc_multi", {"all": 1})])
+
+        assert result.status == "ERROR"
+
+    def test_oc_multi_all_raises_under_raise(self) -> None:
+        ep, m = _endpoint("raise")
+        m.post.return_value = _note(
+            [], "ERROR", kind="ox_multi-req", text="Order not found."
+        )
+
+        with pytest.raises(RefusedWriteError) as info:
+            ep.submit_order_multi([("oc_multi", {"all": 1})])
+        assert info.value.order_gone is True
+
     def test_top_level_error_raises_for_a_mixed_batch(self) -> None:
         ep, _ = _endpoint()
         ep._m.post.return_value = _note([], "ERROR", kind="ox_multi-req")
@@ -416,17 +443,30 @@ class TestRetry:
             assert is_retryable(outer, idempotent=idempotent) is False
 
     @pytest.mark.parametrize("idempotent", [False, True])
-    def test_wrapped_by_context_is_not_retryable(
+    def test_new_failure_while_handling_a_refusal_keeps_its_verdict(
+        self, idempotent: bool
+    ) -> None:
+        # Only __cause__ is followed: a 429 raised inside the handler of a
+        # refusal (e.g. while re-reading state) is a new, retryable failure.
+        try:
+            try:
+                raise self._err()
+            except RefusedWriteError:
+                raise RateLimitError("limit")  # noqa: B904
+        except RateLimitError as outer:
+            assert isinstance(outer.__context__, RefusedWriteError)
+            assert is_retryable(outer, idempotent=idempotent) is True
+
+    @pytest.mark.parametrize("idempotent", [False, True])
+    def test_raise_from_refusal_stays_not_retryable(
         self, idempotent: bool
     ) -> None:
         try:
             try:
                 raise self._err()
-            except RefusedWriteError:
-                raise TimeoutError("timeout") from None
-        except TimeoutError as outer:
-            # `from None` hides the context but keeps __context__ set.
-            assert outer.__context__ is not None
+            except RefusedWriteError as refusal:
+                raise RateLimitError("limit") from refusal
+        except RateLimitError as outer:
             assert is_retryable(outer, idempotent=idempotent) is False
 
     def test_unrelated_chain_still_retries(self) -> None:
@@ -463,6 +503,19 @@ class TestConstruction:
     def test_default_mode_is_raise_except_cancel(self) -> None:
         ep, _ = _endpoint()
         assert ep._refused_writes == "raise_except_cancel"
+
+    def test_client_default_mode_is_raise_except_cancel(self) -> None:
+        assert Client().rest.auth._refused_writes == "raise_except_cancel"
+        assert DEFAULT_REFUSED_WRITES == "raise_except_cancel"
+
+    def test_reexported_from_the_package(self) -> None:
+        import bfxapi
+        import bfxapi.rest
+
+        assert bfxapi.RefusedWriteError is RefusedWriteError
+        assert bfxapi.rest.RefusedWriteError is RefusedWriteError
+        assert bfxapi.DEFAULT_REFUSED_WRITES == DEFAULT_REFUSED_WRITES
+        assert bfxapi.rest.RefusedWrites is bfxapi.RefusedWrites
 
     def test_unknown_mode_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="refused_writes"):

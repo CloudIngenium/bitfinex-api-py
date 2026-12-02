@@ -2,7 +2,10 @@ from collections.abc import Callable
 
 from bfxapi.rest._interface.middleware import RateLimitInfo
 from bfxapi.rest._interfaces import RestAuthEndpoints, RestPublicEndpoints
-from bfxapi.rest._interfaces.rest_auth_endpoints import RefusedWrites
+from bfxapi.rest._interfaces.rest_auth_endpoints import (
+    DEFAULT_REFUSED_WRITES,
+    RefusedWrites,
+)
 
 
 class BfxRestInterface:
@@ -15,7 +18,7 @@ class BfxRestInterface:
         lossless_financial_decode: bool = False,
         decimal_mode: bool | None = None,
         nonce_provider: Callable[[], int] | None = None,
-        refused_writes: RefusedWrites = "raise_except_cancel",
+        refused_writes: RefusedWrites = DEFAULT_REFUSED_WRITES,
     ):
         """
         Args:

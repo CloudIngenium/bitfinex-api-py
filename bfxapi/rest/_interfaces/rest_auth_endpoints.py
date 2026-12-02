@@ -144,6 +144,8 @@ def _money(value: Any) -> Any:
 
 RefusedWrites = Literal["raise", "raise_except_cancel", "return"]
 
+DEFAULT_REFUSED_WRITES: RefusedWrites = "raise_except_cancel"
+
 _REFUSED_WRITES_MODES: frozenset[str] = frozenset(get_args(RefusedWrites))
 
 # Order multi-ops that only cancel: a batch of these alone is a cancel.
@@ -160,7 +162,7 @@ class RestAuthEndpoints(Interface):
         lossless_financial_decode: bool = False,
         decimal_mode: bool | None = None,
         nonce_provider: Callable[[], int] | None = None,
-        refused_writes: RefusedWrites = "raise_except_cancel",
+        refused_writes: RefusedWrites = DEFAULT_REFUSED_WRITES,
     ):
         """
         Args:
@@ -173,8 +175,12 @@ class RestAuthEndpoints(Interface):
                 every op is ``oc``/``oc_multi``), which return the
                 Notification as before: Bitfinex answers ERROR ("Order not
                 found") for an id already filled or cancelled, which a
-                caller usually treats as done. ``"return"``: no write
-                raises, the behaviour before `RefusedWriteError`.
+                caller usually treats as done. Every cancel refusal
+                returns under the default, as in bfx-api-node-rest#209.
+                ``"return"``: no write raises, the behaviour before
+                `RefusedWriteError`. ``order_gone`` exists only on the
+                raised error; a returned Notification carries just its
+                ``status`` and ``text``.
         """
         if refused_writes not in _REFUSED_WRITES_MODES:
             raise ValueError(

@@ -4,7 +4,10 @@ from typing import TYPE_CHECKING
 from bfxapi._utils.logging import ColorLogger
 from bfxapi.exceptions import IncompleteCredentialError
 from bfxapi.rest import BfxRestInterface
-from bfxapi.rest._interfaces.rest_auth_endpoints import RefusedWrites
+from bfxapi.rest._interfaces.rest_auth_endpoints import (
+    DEFAULT_REFUSED_WRITES,
+    RefusedWrites,
+)
 from bfxapi.websocket import BfxWebSocketClient
 
 if TYPE_CHECKING:
@@ -32,7 +35,7 @@ class Client:
         lossless_financial_decode: bool = False,
         dms: int | None = None,
         nonce_provider: Callable[[], int] | None = None,
-        refused_writes: RefusedWrites = "raise_except_cancel",
+        refused_writes: RefusedWrites = DEFAULT_REFUSED_WRITES,
     ) -> None:
         """
         Args:
@@ -62,8 +65,11 @@ class Client:
                 default): it raises
                 `bfxapi.rest.exceptions.RefusedWriteError`, except the
                 order and funding-offer cancels, which return the
-                Notification (an id already gone answers ERROR).
-                ``"raise"``: the cancels raise too. ``"return"``: every
+                Notification (an id already gone answers ERROR): every
+                cancel refusal returns, as in bfx-api-node-rest#209.
+                ``"raise"``: the cancels raise too, and the error's
+                ``order_gone`` (only on the raised error) tells a gone id
+                apart. ``"return"``: every
                 write returns the Notification, as before. The WebSocket
                 is not affected.
         """
