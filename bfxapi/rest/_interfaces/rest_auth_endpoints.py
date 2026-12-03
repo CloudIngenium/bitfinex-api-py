@@ -166,6 +166,14 @@ _LNX_ACTIONS: frozenset[str] = frozenset(get_args(LnxInvoicePaymentsAction))
 _PATH_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
+def _check_path_id(name: str, value: Any) -> None:
+    """Raise RequestParameterError unless ``value`` is a safe path id."""
+    if not isinstance(value, str) or not _PATH_ID.fullmatch(value):
+        raise RequestParameterError(
+            f"{name} must match {_PATH_ID.pattern}, got {value!r}"
+        )
+
+
 class RestAuthEndpoints(Interface):
     def __init__(
         self,
@@ -185,9 +193,9 @@ class RestAuthEndpoints(Interface):
                 write raises `RefusedWriteError`. ``"raise_except_cancel"``
                 (default): the same, except the cancels (`cancel_order`,
                 `cancel_order_multi`, `cancel_funding_offer`,
-                `cancel_all_funding_offers`, and `submit_order_multi` when
-                every op is ``oc``/``oc_multi``), which return the
-                Notification as before: Bitfinex answers ERROR ("Order not
+                `cancel_all_funding_offers`, `cancel_recurring_algo_order`,
+                and `submit_order_multi` when every op is
+                ``oc``/``oc_multi``), which return the reply as before: Bitfinex answers ERROR ("Order not
                 found") for an id already filled or cancelled, which a
                 caller usually treats as done. Every cancel refusal
                 returns under the default, as in bfx-api-node-rest#209.
@@ -212,15 +220,26 @@ class RestAuthEndpoints(Interface):
         self._refused_writes: RefusedWrites = refused_writes
 
     def _write(
-        self, endpoint: str, body: Any | None = None, *, cancel: bool = False
+        self,
+        endpoint: str,
+        body: Any | None = None,
+        *,
+        cancel: bool = False,
+        raw_keys: bool = False,
     ) -> Any:
-        """POST a write that answers with a notification; the reply.
+        """POST a write; the reply (a notification, or for the ``ext/*``
+        writes whatever Bitfinex answers).
 
         Raises `RefusedWriteError` when the reply's top-level STATUS is
         ERROR or FAILURE, unless ``refused_writes`` lets it through
         (``"return"``, or ``"raise_except_cancel"`` for a ``cancel``).
+        ``raw_keys`` keeps the reply's object keys as received, for a
+        write whose reply shape Bitfinex does not document.
         """
-        reply = self._m.post(endpoint, body=body)
+        if raw_keys:
+            reply = self._m.post(endpoint, body=body, raw_keys=True)
+        else:
+            reply = self._m.post(endpoint, body=body)
         if self._refused_writes == "return" or (
             cancel and self._refused_writes == "raise_except_cancel"
         ):
@@ -1320,11 +1339,7 @@ class RestAuthEndpoints(Interface):
                 character other than letters, digits, ``-`` and ``_``; it
                 is a path segment, so nothing is sent.
         """
-        if not _PATH_ID.fullmatch(algo_order_id):
-            raise RequestParameterError(
-                f"algo_order_id must match {_PATH_ID.pattern}, "
-                f"got {algo_order_id!r}"
-            )
+        _check_path_id("algo_order_id", algo_order_id)
         return self._m.post(
             f"auth/r/ext/recurring-ao/detail/{algo_order_id}",
             body={},
@@ -1355,6 +1370,110 @@ class RestAuthEndpoints(Interface):
         return self._m.post(
             "auth/r/ext/recurring-ao/order/list",
             body=dict(params or {}),
+            raw_keys=True,
+        )
+
+    def submit_recurring_algo_order(self, order: Mapping[str, Any]) -> Any:
+        """Create a recurring algorithmic order
+        (``auth/w/ext/recurring-ao/create``). Node:
+        ``submitRecurringAlgoOrder``.
+
+        ``order`` is the body as Bitfinex names its fields (camelCase),
+        with the client's usual wire encoding (booleans as 1/0, floats and
+        Decimals as strings, None values dropped). Returns the reply as
+        received, object keys included: Bitfinex documents no shape for it.
+
+        Raises:
+            RefusedWriteError: Bitfinex answered with an ERROR/FAILURE
+                notification (per ``refused_writes``).
+        """
+        return self._write(
+            "auth/w/ext/recurring-ao/create", body=dict(order), raw_keys=True
+        )
+
+    def update_recurring_algo_order(
+        self, algo_order_id: str, order: Mapping[str, Any] | None = None
+    ) -> Any:
+        """Update a recurring algorithmic order
+        (``auth/w/ext/recurring-ao/update/{algo_order_id}``). Node:
+        ``updateRecurringAlgoOrder``.
+
+        The body is ``order`` plus ``algoOrderId``, as Node sends it, with
+        the client's usual wire encoding. Returns the reply as received,
+        object keys included: Bitfinex documents no shape for it.
+
+        Raises:
+            RequestParameterError: ``algo_order_id`` is empty or holds a
+                character other than letters, digits, ``-`` and ``_`` (it
+                is a path segment), or ``order`` carries a different
+                ``algoOrderId``; nothing is sent.
+            RefusedWriteError: Bitfinex answered with an ERROR/FAILURE
+                notification (per ``refused_writes``).
+        """
+        _check_path_id("algo_order_id", algo_order_id)
+        body = dict(order or {})
+        if body.get("algoOrderId", algo_order_id) != algo_order_id:
+            raise RequestParameterError(
+                f"order['algoOrderId'] {body['algoOrderId']!r} does not "
+                f"match algo_order_id {algo_order_id!r}"
+            )
+        body["algoOrderId"] = algo_order_id
+        return self._write(
+            f"auth/w/ext/recurring-ao/update/{algo_order_id}",
+            body=body,
+            raw_keys=True,
+        )
+
+    def cancel_recurring_algo_order(self, algo_order_id: str) -> Any:
+        """Cancel a recurring algorithmic order
+        (``auth/w/ext/recurring-ao/cancel/{algo_order_id}``). Node:
+        ``cancelRecurringAlgoOrder``.
+
+        Returns the reply as received, object keys included: Bitfinex
+        documents no shape for it. A cancel: under the default
+        ``refused_writes`` (``"raise_except_cancel"``) a refusal (an id
+        already gone answers ERROR) returns the reply instead of raising.
+
+        Raises:
+            RequestParameterError: ``algo_order_id`` is empty or holds a
+                character other than letters, digits, ``-`` and ``_``; it
+                is a path segment, so nothing is sent.
+            RefusedWriteError: Bitfinex answered with an ERROR/FAILURE
+                notification and ``refused_writes`` is ``"raise"``.
+        """
+        _check_path_id("algo_order_id", algo_order_id)
+        return self._write(
+            f"auth/w/ext/recurring-ao/cancel/{algo_order_id}",
+            body={},
+            cancel=True,
+            raw_keys=True,
+        )
+
+    def currency_conversion(
+        self, ccy1: str, ccy2: str, amount: str | float | Decimal
+    ) -> Any:
+        """Convert ``amount`` of ``ccy1`` into ``ccy2``
+        (``auth/w/ext/currency/conversion``). Node: ``currencyConversion``.
+
+        Body ``{"ccy1", "ccy2", "amount"}``; a float or Decimal
+        ``amount`` goes out as a decimal string, a str as given. Returns the reply as received, object keys
+        included: Bitfinex documents no shape for it.
+
+        Raises:
+            RequestParameterError: ``ccy1`` or ``ccy2`` is empty, or
+                ``amount`` is None; nothing is sent.
+            NonFiniteNumberError: ``amount`` is NaN or infinite; nothing is
+                sent.
+            RefusedWriteError: Bitfinex answered with an ERROR/FAILURE
+                notification (per ``refused_writes``).
+        """
+        if not ccy1 or not ccy2:
+            raise RequestParameterError("ccy1 and ccy2 params are required")
+        if amount is None:
+            raise RequestParameterError("amount param is required")
+        return self._write(
+            "auth/w/ext/currency/conversion",
+            body={"ccy1": ccy1, "ccy2": ccy2, "amount": amount},
             raw_keys=True,
         )
 

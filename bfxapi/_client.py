@@ -64,14 +64,15 @@ class Client:
                 ERROR or FAILURE does. ``"raise_except_cancel"`` (the
                 default): it raises
                 `bfxapi.rest.exceptions.RefusedWriteError`, except the
-                order and funding-offer cancels, which return the
-                Notification (an id already gone answers ERROR): every
+                cancels (order, funding-offer and recurring algo-order
+                cancels, and a cancel-only `submit_order_multi`), which
+                return the reply (an id already gone answers ERROR): every
                 cancel refusal returns, as in bfx-api-node-rest#209.
                 ``"raise"``: the cancels raise too, and the error's
                 ``order_gone`` (only on the raised error) tells a gone id
-                apart. ``"return"``: every
-                write returns the Notification, as before. The WebSocket
-                is not affected.
+                apart. ``"return"``: every write returns its reply (the
+                Notification, or the raw reply for the ``ext/*`` writes),
+                as before. The WebSocket is not affected.
         """
         if nonce_provider is not None and not callable(nonce_provider):
             raise TypeError(
