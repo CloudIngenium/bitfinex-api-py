@@ -248,11 +248,23 @@ class UserInfo(_Type):
     is_securities_master: int
     securities_enabled: int
     allow_disable_ctxswitch: int
-    time_last_login: int
+    # A string on the wire ("2022-09-06T12:14:14.600Z" in the docs example).
+    time_last_login: str
     ctxtswitch_disabled: int
     comp_countries: list[str]
     compl_countries_resid: list[str]
     is_merchant_enterprise: int
+    # Fields mapped after the first release: last here, with defaults, so
+    # positional construction keeps working. Indexes per
+    # docs.bitfinex.com/reference/rest-auth-info-user.
+    subaccount_type: Any = None  # 12; the doc types it "TBD"
+    is_securities_investor_accredited: int | None = None  # 30
+    is_securities_el_salvador: int | None = None  # 31
+    is_securities_aifc: int | None = None  # 32
+    high_net_worth: int | None = None  # 42
+    verification_level_submitted: int | None = None  # 47
+    compl_account_type: str | None = None  # 51; "individual" or "corporate"
+    permitted_beneficiary: int | None = None  # 53
 
 
 @dataclass
@@ -501,8 +513,8 @@ class Movement(_Type):
     mts_start: int
     mts_update: int
     status: str
-    amount: int
-    fees: int
+    amount: float
+    fees: float
     destination_address: str
     transaction_id: str
     withdraw_transaction_note: str

@@ -257,15 +257,16 @@ class TestUserInfo:
                 10: 1,
                 14: 1577836800000,
                 15: 2,
+                21: 1,
+                22: 0,
                 23: 1,
-                24: 0,
-                25: 1,
                 26: ["u2f"],
-                34: 0,
+                28: 0,
+                29: 1,
                 38: 1,
                 39: 0,
-                44: 1735689600000,
-                47: 0,
+                44: "2025-01-01T00:00:00.000Z",
+                47: 2,
                 49: ["MX"],
                 50: ["MX"],
                 54: 0,
@@ -278,6 +279,9 @@ class TestUserInfo:
         assert result.email == "trader@example.com"
         assert result.username == "jcarlos"
         assert result.two_factors_authentication_modes == ["u2f"]
+        assert result.ppt_enabled == 1
+        assert result.securities_enabled == 1
+        assert result.verification_level_submitted == 2
 
     def test_get_login_history(self):
         ep, mock_m = _make_endpoint()
