@@ -193,9 +193,9 @@ class RestAuthEndpoints(Interface):
                 write raises `RefusedWriteError`. ``"raise_except_cancel"``
                 (default): the same, except the cancels (`cancel_order`,
                 `cancel_order_multi`, `cancel_funding_offer`,
-                `cancel_all_funding_offers`, and `submit_order_multi` when
-                every op is ``oc``/``oc_multi``), which return the
-                Notification as before: Bitfinex answers ERROR ("Order not
+                `cancel_all_funding_offers`, `cancel_recurring_algo_order`,
+                and `submit_order_multi` when every op is
+                ``oc``/``oc_multi``), which return the reply as before: Bitfinex answers ERROR ("Order not
                 found") for an id already filled or cancelled, which a
                 caller usually treats as done. Every cancel refusal
                 returns under the default, as in bfx-api-node-rest#209.
@@ -227,7 +227,8 @@ class RestAuthEndpoints(Interface):
         cancel: bool = False,
         raw_keys: bool = False,
     ) -> Any:
-        """POST a write that answers with a notification; the reply.
+        """POST a write; the reply (a notification, or for the ``ext/*``
+        writes whatever Bitfinex answers).
 
         Raises `RefusedWriteError` when the reply's top-level STATUS is
         ERROR or FAILURE, unless ``refused_writes`` lets it through
@@ -1429,20 +1430,22 @@ class RestAuthEndpoints(Interface):
         ``cancelRecurringAlgoOrder``.
 
         Returns the reply as received, object keys included: Bitfinex
-        documents no shape for it. Unlike the order and funding-offer
-        cancels, a refusal raises under the default ``refused_writes``.
+        documents no shape for it. A cancel: under the default
+        ``refused_writes`` (``"raise_except_cancel"``) a refusal (an id
+        already gone answers ERROR) returns the reply instead of raising.
 
         Raises:
             RequestParameterError: ``algo_order_id`` is empty or holds a
                 character other than letters, digits, ``-`` and ``_``; it
                 is a path segment, so nothing is sent.
             RefusedWriteError: Bitfinex answered with an ERROR/FAILURE
-                notification (per ``refused_writes``).
+                notification and ``refused_writes`` is ``"raise"``.
         """
         _check_path_id("algo_order_id", algo_order_id)
         return self._write(
             f"auth/w/ext/recurring-ao/cancel/{algo_order_id}",
             body={},
+            cancel=True,
             raw_keys=True,
         )
 
@@ -1452,8 +1455,8 @@ class RestAuthEndpoints(Interface):
         """Convert ``amount`` of ``ccy1`` into ``ccy2``
         (``auth/w/ext/currency/conversion``). Node: ``currencyConversion``.
 
-        Body ``{"ccy1", "ccy2", "amount"}``; ``amount`` goes out as a
-        decimal string. Returns the reply as received, object keys
+        Body ``{"ccy1", "ccy2", "amount"}``; a float or Decimal
+        ``amount`` goes out as a decimal string, a str as given. Returns the reply as received, object keys
         included: Bitfinex documents no shape for it.
 
         Raises:

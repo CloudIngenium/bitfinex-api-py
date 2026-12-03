@@ -38,7 +38,7 @@ def _refusal() -> list[Any]:
 
 
 AO_ID = "a1b2-c3d4_e5"
-BAD_IDS = ["", "a/b", "../x", "a b", "a?b", "a#b"]
+BAD_IDS = ["", "a/b", "../x", "a b", "a?b", "a#b", "a\n", "١٢"]
 
 
 class TestSubmitRecurringAlgoOrder:
@@ -95,7 +95,13 @@ class TestUpdateRecurringAlgoOrder:
             ep.update_recurring_algo_order(AO_ID, {"algoOrderId": "other"})
         m.post.assert_not_called()
 
-    @pytest.mark.parametrize("bad", [*BAD_IDS, None, 123])
+    def test_a_none_id_in_the_order_is_a_conflict(self):
+        ep, m = _endpoint()
+        with pytest.raises(RequestParameterError):
+            ep.update_recurring_algo_order(AO_ID, {"algoOrderId": None})
+        m.post.assert_not_called()
+
+    @pytest.mark.parametrize("bad", [*BAD_IDS, None, 123, True])
     def test_rejects_a_bad_id(self, bad):
         ep, m = _endpoint()
         with pytest.raises(RequestParameterError):
@@ -116,7 +122,7 @@ class TestCancelRecurringAlgoOrder:
             f"auth/w/ext/recurring-ao/cancel/{AO_ID}", body={}, raw_keys=True
         )
 
-    @pytest.mark.parametrize("bad", [*BAD_IDS, None, 123])
+    @pytest.mark.parametrize("bad", [*BAD_IDS, None, 123, True])
     def test_rejects_a_bad_id(self, bad):
         ep, m = _endpoint()
         with pytest.raises(RequestParameterError):
@@ -148,7 +154,11 @@ class TestCurrencyConversion:
         m.post.assert_not_called()
 
 
-_WRITES = [
+_CANCEL = (
+    f"auth/w/ext/recurring-ao/cancel/{AO_ID}",
+    lambda ep: ep.cancel_recurring_algo_order(AO_ID),
+)
+_NON_CANCEL = [
     (
         "auth/w/ext/recurring-ao/create",
         lambda ep: ep.submit_recurring_algo_order({"symbol": "tBTCUSD"}),
@@ -158,19 +168,19 @@ _WRITES = [
         lambda ep: ep.update_recurring_algo_order(AO_ID, {"amount": "1"}),
     ),
     (
-        f"auth/w/ext/recurring-ao/cancel/{AO_ID}",
-        lambda ep: ep.cancel_recurring_algo_order(AO_ID),
-    ),
-    (
         "auth/w/ext/currency/conversion",
         lambda ep: ep.currency_conversion("USD", "UST", "1"),
     ),
 ]
-_IDS = ["create", "update", "cancel", "conversion"]
+_NON_CANCEL_IDS = ["create", "update", "conversion"]
+_WRITES = [*_NON_CANCEL, _CANCEL]
+_IDS = [*_NON_CANCEL_IDS, "cancel"]
 
 
 class TestRefusedWrites:
-    @pytest.mark.parametrize(("endpoint", "call"), _WRITES, ids=_IDS)
+    @pytest.mark.parametrize(
+        ("endpoint", "call"), _NON_CANCEL, ids=_NON_CANCEL_IDS
+    )
     @pytest.mark.parametrize("mode", [None, "raise", "raise_except_cancel"])
     def test_a_refused_notification_raises(self, endpoint, call, mode):
         ep, m = _endpoint(mode)
@@ -181,6 +191,20 @@ class TestRefusedWrites:
         assert info.value.outcome_unknown is False
         assert info.value.retryable is False
         m.post.assert_called_once()
+
+    @pytest.mark.parametrize("mode", [None, "raise_except_cancel"])
+    def test_a_refused_cancel_returns_under_the_default(self, mode):
+        ep, m = _endpoint(mode)
+        m.post.return_value = _refusal()
+        assert _CANCEL[1](ep) == _refusal()
+        m.post.assert_called_once()
+
+    def test_a_refused_cancel_raises_in_raise_mode(self):
+        ep, m = _endpoint("raise")
+        m.post.return_value = _refusal()
+        with pytest.raises(RefusedWriteError) as info:
+            _CANCEL[1](ep)
+        assert info.value.endpoint == _CANCEL[0]
 
     @pytest.mark.parametrize(("endpoint", "call"), _WRITES, ids=_IDS)
     def test_return_mode_returns_the_reply(self, endpoint, call):
@@ -227,7 +251,9 @@ class TestThroughTheMiddleware:
             f"https://api.example.com/{endpoint}"
         )
 
-    @pytest.mark.parametrize(("endpoint", "call"), _WRITES, ids=_IDS)
+    @pytest.mark.parametrize(
+        ("endpoint", "call"), _NON_CANCEL, ids=_NON_CANCEL_IDS
+    )
     def test_a_refused_notification_raises(self, endpoint, call):
         refusal = '[1, "ao-req", null, null, null, 10001, "ERROR", "denied"]'
         with patch(_POST) as post:
