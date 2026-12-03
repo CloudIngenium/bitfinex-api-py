@@ -1,11 +1,13 @@
 """UserInfo slots and Movement money annotations, per the Bitfinex docs.
 
 UserInfo indexes follow docs.bitfinex.com/reference/rest-auth-info-user:
-its field table and its example response agree on every slot. Before this,
-seven labels sat two to nine slots off (``ppt_enabled`` read index 23,
-COMPETITION_ENABLED; ``ctxtswitch_disabled`` read 47,
-VERIFICATION_LEVEL_SUBMITTED). BfxPingPongBot's paper-account guard reads
-PPT_ENABLED at 21 against the live exchange, which matches the doc.
+its field table and its example response agree on every slot except 32, 42
+and 53, which the table names (IS_SECURITIES_AIFC, HIGH_NET_WORTH,
+PERMITTED_BENEFICIARY) and the example labels PLACEHOLDER; those three rest on
+the table alone. Before this, seven labels sat two to nine slots off
+(``ppt_enabled`` read index 23, COMPETITION_ENABLED; ``ctxtswitch_disabled``
+read 47, VERIFICATION_LEVEL_SUBMITTED). No slot has been checked against a
+live response.
 
 The endpoint is authenticated, so ROW is the docs example, with the slots it
 leaves null filled with distinct values so a misread index is visible.
