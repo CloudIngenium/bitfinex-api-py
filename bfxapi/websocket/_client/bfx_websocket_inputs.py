@@ -1,7 +1,6 @@
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal, cast, overload
 
@@ -15,6 +14,7 @@ from .write_confirmations import (
     DEFAULT_CONFIRM_TIMEOUT,
     FUNDING_OFFER_DECIMALS,
     Expectation,
+    cid_dates_around,
     match_funding_offer_new,
     match_id,
     match_order_cid,
@@ -36,12 +36,17 @@ _CID_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _last_cid = 0
 
 
+def _now() -> float:
+    """Wall-clock seconds; a seam so tests can stand at 00:00 UTC."""
+    return time.time()
+
+
 def _new_cid() -> int:
     """A cid for a confirmed order sent without one: the epoch milliseconds,
     bumped past the last one this process handed out so two orders in the
     same millisecond never share it."""
     global _last_cid
-    _last_cid = max(_last_cid + 1, int(time.time() * 1000))
+    _last_cid = max(_last_cid + 1, int(_now() * 1000))
     return _last_cid
 
 
@@ -172,24 +177,29 @@ class BfxWebSocketInputs:
         """Send an ``on`` input (ws-auth-input-order-new).
 
         With ``confirm=True``, waits for the ``on-req`` notification whose
-        order carries this ``cid`` (and an MTS_CREATE on the UTC date of
-        the send). Without a ``cid`` one is generated (epoch milliseconds,
-        unique in this process) and sent; it is on the returned order and
-        on a `WriteOutcomeUnknownError`, for reconciling.
+        order carries this ``cid`` (and, when present, this ``symbol``,
+        this ``amount`` at 8 decimals and an MTS_CREATE on one of the
+        cid's UTC dates). Without a ``cid`` one is generated (epoch
+        milliseconds, unique in this process) and sent; it is on the
+        returned order and on a `WriteOutcomeUnknownError`, whose
+        ``cid_dates`` lists every UTC date to reconcile it on (two when
+        the send is within 300 s of 00:00 UTC).
         """
         expectation: Expectation | None = None
         if confirm:
             if cid is None:
                 cid = _new_cid()
-            sent_at = time.time()
+            sent_at = _now()
+            cid_dates = cid_dates_around(sent_at)
             expectation = Expectation(
                 event="on",
                 notification_type="on-req",
-                matcher=match_order_new(cid, sent_at),
-                cid=cid,
-                cid_date=datetime.fromtimestamp(sent_at, UTC).strftime(
-                    "%Y-%m-%d"
+                matcher=match_order_new(
+                    cid, sent_at, symbol=symbol, amount=amount
                 ),
+                cid=cid,
+                cid_date=cid_dates[0],
+                cid_dates=cid_dates,
             )
         result = await self.__send(
             "on",
@@ -396,6 +406,7 @@ class BfxWebSocketInputs:
                     matcher=match_order_cid(cid, cid_date),
                     cid=cid,
                     cid_date=cid_date,
+                    cid_dates=(cid_date,),
                 )
             else:
                 raise ValueError(
@@ -534,7 +545,8 @@ class BfxWebSocketInputs:
         )
         expectation: Expectation | None = None
         if confirm:
-            exponent = Decimal(str(rate)).as_tuple().exponent
+            # Normalized: trailing zeros (0.000100000000) add no precision.
+            exponent = Decimal(str(rate)).normalize().as_tuple().exponent
             if (
                 not type.startswith("FRRDELTA")
                 and isinstance(exponent, int)

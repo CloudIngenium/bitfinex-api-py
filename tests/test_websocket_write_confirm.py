@@ -8,6 +8,7 @@ notification takes the same path a live one does.
 import asyncio
 import json
 import time
+from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -19,6 +20,7 @@ from bfxapi.rest.exceptions import (
     RefusedWriteError,
 )
 from bfxapi.types.dataclasses import FundingOffer, Order
+from bfxapi.websocket._client import bfx_websocket_inputs
 from bfxapi.websocket._client.bfx_websocket_client import (
     BfxWebSocketClient,
     _Delay,
@@ -27,6 +29,7 @@ from bfxapi.websocket._client.bfx_websocket_inputs import BfxWebSocketInputs
 from bfxapi.websocket._client.write_confirmations import (
     Expectation,
     WriteConfirmations,
+    cid_dates_around,
     match_funding_offer_new,
     match_id,
     match_order_cid,
@@ -53,10 +56,10 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def _order(id=None, cid=None, mts=None, symbol="tBTCUSD") -> list:
+def _order(id=None, cid=None, mts=None, symbol="tBTCUSD", amount=1) -> list:
     row: list = [None] * 32
     row[0], row[1], row[2], row[3], row[4] = id, None, cid, symbol, mts
-    row[6], row[7], row[8] = 0.1, 0.1, "EXCHANGE LIMIT"
+    row[6], row[7], row[8] = amount, amount, "EXCHANGE LIMIT"
     row[13], row[16] = "ACTIVE", 30000
     return row
 
@@ -191,7 +194,7 @@ class TestNewOrder:
         events = await _sent(sockets[0], 2)
         assert events[-1][3]["cid"] == 42
 
-        sockets[0].deliver(_n("on-req", _order(7, 42, _now_ms())))
+        sockets[0].deliver(_n("on-req", _order(7, 42, _now_ms(), amount=0.1)))
         notification = await asyncio.wait_for(write, 2)
 
         assert notification.status == "SUCCESS"
@@ -341,6 +344,139 @@ class TestNewOrder:
         sockets[0].deliver(_n("on-req", _order(1, 12, _now_ms())))
         await settle(lambda: len(seen) == 1)
 
+    @pytest.mark.parametrize("status", ["INFO", None, "", "PENDING"])
+    async def test_an_unexpected_status_is_an_unknown_outcome(
+        self, running, status
+    ):
+        client, sockets = await running()
+
+        write = asyncio.create_task(
+            client.inputs.submit_order(
+                "LIMIT", "tBTCUSD", "1", "1", cid=13, confirm=True
+            )
+        )
+        await _sent(sockets[0], 2)
+        sockets[0].deliver(
+            _n("on-req", _order(5, 13, _now_ms()), status=status, text="hm")
+        )
+
+        with pytest.raises(WriteOutcomeUnknownError) as caught:
+            await asyncio.wait_for(write, 2)
+
+        error = caught.value
+        assert not isinstance(error, RefusedWriteError)
+        assert error.reason == "unexpected_status"
+        assert error.status == status
+        assert error.cid == 13
+        assert error.raw[1] == "on-req"
+        assert not error.retryable and error.outcome_unknown
+        assert _pending(client) == 0
+
+    @pytest.mark.parametrize("status", ["error", "Failure"])
+    async def test_a_refusal_status_is_case_insensitive(self, running, status):
+        client, sockets = await running()
+
+        write = asyncio.create_task(
+            client.inputs.submit_order(
+                "LIMIT", "tBTCUSD", "1", "1", cid=14, confirm=True
+            )
+        )
+        await _sent(sockets[0], 2)
+        sockets[0].deliver(_n("on-req", _order(None, 14, None), status=status))
+
+        with pytest.raises(WebSocketRefusedWriteError):
+            await asyncio.wait_for(write, 2)
+
+    @pytest.mark.parametrize(
+        ("now", "dates"),
+        [
+            (
+                "2026-12-03T23:59:59.9",
+                ("2026-12-03", "2026-12-04"),
+            ),
+            (
+                "2026-12-04T00:00:00.1",
+                ("2026-12-04", "2026-12-03"),
+            ),
+            ("2026-12-04T12:00:00", ("2026-12-04",)),
+        ],
+    )
+    async def test_cid_dates_near_midnight(
+        self, running, monkeypatch, now, dates
+    ):
+        sent_at = datetime.fromisoformat(now).replace(tzinfo=UTC).timestamp()
+        monkeypatch.setattr(bfx_websocket_inputs, "_now", lambda: sent_at)
+        assert cid_dates_around(sent_at) == dates
+        client, sockets = await running()
+
+        with pytest.raises(WriteOutcomeUnknownError) as caught:
+            await client.inputs.submit_order(
+                "LIMIT",
+                "tBTCUSD",
+                "1",
+                "1",
+                cid=15,
+                confirm=True,
+                confirm_timeout=0.01,
+            )
+
+        assert caught.value.cid_dates == dates
+        assert caught.value.cid_date == dates[0]
+
+    async def test_an_answer_on_the_adjacent_date_settles(
+        self, running, monkeypatch
+    ):
+        sent_at = (
+            datetime.fromisoformat("2026-12-03T23:59:59.9")
+            .replace(tzinfo=UTC)
+            .timestamp()
+        )
+        monkeypatch.setattr(bfx_websocket_inputs, "_now", lambda: sent_at)
+        client, sockets = await running()
+
+        write = asyncio.create_task(
+            client.inputs.submit_order(
+                "LIMIT", "tBTCUSD", "1", "1", cid=16, confirm=True
+            )
+        )
+        await _sent(sockets[0], 2)
+        next_day_ms = int((sent_at + 1) * 1000)
+        sockets[0].deliver(_n("on-req", _order(9, 16, next_day_ms)))
+
+        assert (await asyncio.wait_for(write, 2)).data.id == 9
+
+    async def test_a_send_that_closes_is_an_unknown_outcome(self, running):
+        client, sockets = await running()
+
+        async def closed(_frame):
+            raise ConnectionClosedError(None, None)
+
+        client._websocket.send = closed
+
+        with pytest.raises(WriteOutcomeUnknownError) as caught:
+            await client.inputs.submit_order(
+                "LIMIT", "tBTCUSD", "1", "1", cid=17, confirm=True
+            )
+
+        error = caught.value
+        assert error.reason == "connection_closed"
+        assert error.cid == 17 and error.cid_dates
+        assert isinstance(error.__cause__, ConnectionClosedError)
+        assert _pending(client) == 0
+
+    async def test_an_unconfirmed_send_that_closes_raises_unchanged(
+        self, running
+    ):
+        client, sockets = await running()
+
+        async def closed(_frame):
+            raise ConnectionClosedError(None, None)
+
+        client._websocket.send = closed
+
+        with pytest.raises(ConnectionClosedError):
+            await client.inputs.submit_order("LIMIT", "tBTCUSD", "1", "1")
+
 
 class TestMatching:
     async def test_two_concurrent_orders_each_get_their_own_answer(
@@ -402,6 +538,9 @@ class TestMatching:
         for frame in (
             _n("on-req", _order(1, 8, _now_ms())),  # another cid
             _n("on-req", _order(1, 7, three_days_ago)),  # same cid, old day
+            _n("on-req", _order(1, 7, _now_ms(), symbol="tETHUSD")),
+            _n("on-req", _order(1, 7, _now_ms(), amount=2)),
+            _n("on-req", _order(1, 7, _now_ms(), symbol="tETHUSD"), "ERROR"),
             _n("ou-req", _order(7, 7, _now_ms())),  # another type
         ):
             socket.deliver(frame)
@@ -610,6 +749,24 @@ class TestFundingOffers:
             )
 
         assert len(sockets[0].events) == before
+
+    async def test_trailing_zeros_past_8_decimals_are_accepted(self, running):
+        client, sockets = await running()
+
+        write = asyncio.create_task(
+            client.inputs.submit_funding_offer(
+                "LIMIT",
+                "fUSD",
+                "100",
+                Decimal("0.000100000000"),
+                2,
+                confirm=True,
+            )
+        )
+        await _sent(sockets[0], 2)
+        sockets[0].deliver(_n("fon-req", _offer(5, rate=0.0001)))
+
+        assert (await asyncio.wait_for(write, 2)).data.id == 5
 
     async def test_cancel_by_offer_id(self, running):
         client, sockets = await running()

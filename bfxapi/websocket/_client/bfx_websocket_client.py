@@ -902,8 +902,12 @@ class BfxWebSocketClient(Connection):
     ) -> Notification[Any]:
         """Send ``event`` and wait for the notification ``expectation``
         names. The waiter exists before the frame leaves, so an answer that
-        beats the send still finds it; a send that raises leaves nothing
-        waiting and raises as the unconfirmed input does."""
+        beats the send still finds it. A send that raises leaves nothing
+        waiting. A connection-closed error from the send becomes
+        `WriteOutcomeUnknownError` (``reason="connection_closed"``): the
+        frame may already be on the wire. Anything else the send raises
+        (ActionRequiresAuthentication, ConnectionNotOpen, a cancellation)
+        is re-raised unchanged, as the unconfirmed input raises it."""
         filters = (
             self.__credentials.get("filters") if self.__credentials else None
         )
@@ -918,6 +922,14 @@ class BfxWebSocketClient(Connection):
 
         try:
             await self.__handle_websocket_input(event, data)
+        except ConnectionClosed as error:
+            self.__confirmations.discard(waiter)
+            raise self.__confirmations.outcome_unknown(
+                expectation,
+                "connection_closed",
+                f"the connection closed while the frame was being sent "
+                f"({error})",
+            ) from error
         except BaseException:
             self.__confirmations.discard(waiter)
             raise

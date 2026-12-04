@@ -6,10 +6,12 @@ notification that arrives while the send is still in flight finds it. A
 notification settles at most one waiter, and only one whose key it
 carries:
 
-- ``on-req``: the order array's CID (index 2) equals the cid sent, and its
-  MTS_CREATE (index 4), when present, falls on a UTC date around the send
-  (a few minutes either side), so yesterday's order with the same cid does
-  not count. A refusal with no MTS_CREATE matches on the cid alone.
+- ``on-req``: the order array's CID (index 2) equals the cid sent; its
+  SYMBOL (index 3) and AMOUNT_ORIG (index 7, at 8 decimals), when present,
+  equal the ones sent; and its MTS_CREATE (index 4), when present, falls on
+  one of `cid_dates_around` the send (the send date, plus the adjacent date
+  within 300 s of 00:00 UTC), so yesterday's order with the same cid does
+  not count. A refusal with no MTS_CREATE matches without the date.
 - ``ou-req``: the order array's ID (index 0).
 - ``oc-req``: the ID, or for a cancel by cid the CID plus, when present,
   the UTC date of MTS_CREATE against the ``cid_date`` sent.
@@ -23,6 +25,11 @@ carries:
 
 Waiters of one type are tried oldest first, so two pending updates of the
 same order settle in the order Bitfinex answers them.
+
+The matched answer's STATUS decides: ``SUCCESS`` returns it, ``ERROR`` or
+``FAILURE`` (any case, as REST) raises `WebSocketRefusedWriteError`, and
+anything else (``INFO``, ``PENDING``, None, ``""``) is no verdict: it
+raises `WriteOutcomeUnknownError` with ``reason="unexpected_status"``.
 
 A notification with no data, or whose data names no pending waiter, is
 ignored: it never settles some other write. That includes a refusal that
@@ -43,6 +50,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
+from bfxapi.rest.exceptions import _REFUSED_STATUSES
 from bfxapi.types import serializers
 from bfxapi.types.labeler import _Serializer, decimal_mode_scope
 from bfxapi.types.notification import Notification, _Notification
@@ -89,6 +97,7 @@ class Expectation:
     matcher: Matcher
     cid: int | None = None
     cid_date: str | None = None
+    cid_dates: tuple[str, ...] = ()
     id: int | None = None
 
 
@@ -137,19 +146,41 @@ def _equal_at(a: Any, b: Any, places: int) -> bool:
     return _quantize(da, places) == _quantize(db, places)
 
 
-def match_order_new(cid: int, sent_at: float) -> Matcher:
-    """An ``on-req`` for the order sent with ``cid`` at ``sent_at``."""
+def cid_dates_around(sent_at: float) -> tuple[str, ...]:
+    """The UTC dates a cid sent at ``sent_at`` may be filed under: the send
+    date first, then the adjacent date when the send is within the slack
+    (300 s) of 00:00 UTC. Reconcile an unknown outcome on every one."""
+    dates = [_utc_date(sent_at)]
+    for edge in (sent_at - _CID_DATE_SLACK_S, sent_at + _CID_DATE_SLACK_S):
+        if (date := _utc_date(edge)) not in dates:
+            dates.append(date)
+    return tuple(dates)
+
+
+def match_order_new(
+    cid: int,
+    sent_at: float,
+    *,
+    symbol: str | None = None,
+    amount: Any = None,
+) -> Matcher:
+    """An ``on-req`` for the order sent with ``cid`` at ``sent_at``. When the
+    notification carries them, its SYMBOL (index 3) must be ``symbol`` and
+    its AMOUNT_ORIG (index 7) ``amount`` at 8 decimals."""
+    dates = cid_dates_around(sent_at)
 
     def matcher(data: list[Any]) -> Match:
         if len(data) < 3 or _int(data[2]) != cid:
             return None
+        if symbol is not None and len(data) > 3 and data[3] is not None:
+            if data[3] != symbol:
+                return None
+        if amount is not None and len(data) > 7 and data[7] is not None:
+            if not _equal_at(data[7], amount, FUNDING_OFFER_DECIMALS):
+                return None
         mts = _int(data[4]) if len(data) > 4 else None
         if mts is None:
             return "exact"
-        dates = {
-            _utc_date(sent_at - _CID_DATE_SLACK_S),
-            _utc_date(sent_at + _CID_DATE_SLACK_S),
-        }
         return "exact" if _utc_date(mts / 1000) in dates else None
 
     return matcher
@@ -259,7 +290,7 @@ class WriteConfirmations:
             )
         except TimeoutError:
             self.discard(waiter)
-            raise self.__unknown(
+            raise self.outcome_unknown(
                 waiter.expectation,
                 "timeout",
                 f"no {waiter.expectation.notification_type} notification "
@@ -276,7 +307,9 @@ class WriteConfirmations:
         for waiter in waiters:
             if not waiter.future.done():
                 waiter.future.set_exception(
-                    self.__unknown(waiter.expectation, "connection_closed", why)
+                    self.outcome_unknown(
+                        waiter.expectation, "connection_closed", why
+                    )
                 )
 
     def on_notification(self, stream: Any) -> None:
@@ -302,12 +335,24 @@ class WriteConfirmations:
             return
         parsed = self.__parse(kind, stream)
         status = stream[6]
-        if isinstance(status, str) and status.upper() == "SUCCESS":
+        upper = status.upper() if isinstance(status, str) else None
+        if upper == "SUCCESS":
             waiter.future.set_result(parsed)
-        else:
+        elif upper in _REFUSED_STATUSES:
             waiter.future.set_exception(
                 WebSocketRefusedWriteError(
                     waiter.expectation.event, stream, parsed
+                )
+            )
+        else:
+            # INFO, PENDING, None, "": not a verdict either way.
+            waiter.future.set_exception(
+                self.outcome_unknown(
+                    waiter.expectation,
+                    "unexpected_status",
+                    f"{kind} answered with status {status!r}",
+                    status=status,
+                    raw=stream,
                 )
             )
 
@@ -347,9 +392,17 @@ class WriteConfirmations:
                 )
 
     @staticmethod
-    def __unknown(
-        expectation: Expectation, reason: str, why: str
+    def outcome_unknown(
+        expectation: Expectation,
+        reason: str,
+        why: str,
+        *,
+        status: Any = None,
+        raw: Any = None,
     ) -> WriteOutcomeUnknownError:
+        """The error for a write ``expectation`` describes whose outcome is
+        unknown (``reason``: ``timeout``, ``connection_closed`` or
+        ``unexpected_status``)."""
         return WriteOutcomeUnknownError(
             f"WebSocket input {expectation.event} sent, outcome unknown: "
             f"{why}. Reconcile before resending.",
@@ -357,5 +410,8 @@ class WriteConfirmations:
             reason=reason,
             cid=expectation.cid,
             cid_date=expectation.cid_date,
+            cid_dates=expectation.cid_dates,
+            status=status,
+            raw=raw,
             id=expectation.id,
         )

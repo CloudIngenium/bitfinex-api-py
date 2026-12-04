@@ -94,11 +94,23 @@ class WriteOutcomeUnknownError(NetworkError):
 
     Attributes:
         event: The input sent (``"on"``, ``"ou"``...).
-        reason: ``"timeout"`` or ``"connection_closed"``.
+        reason: ``"timeout"``, ``"connection_closed"`` (the socket ended
+            while waiting, or the send itself raised a connection-closed
+            error, so the frame may already be on the wire) or
+            ``"unexpected_status"`` (the matched notification's STATUS was
+            neither SUCCESS nor ERROR/FAILURE; see `status`).
+        status: That STATUS as received (``"INFO"``, None...); None for
+            the other reasons.
         cid: The client order id of a new order or a cancel by cid,
             otherwise None.
-        cid_date: The UTC date (``YYYY-MM-DD``) of that cid, otherwise None.
+        cid_date: The UTC date (``YYYY-MM-DD``) the cid was sent on (a new
+            order) or given (a cancel), otherwise None.
+        cid_dates: Every UTC date the cid may be filed under: `cid_date`,
+            plus the adjacent date when a new order was sent within 300 s
+            of 00:00 UTC. Reconcile on every date in it. Empty without a
+            cid.
         id: The order or offer id of an update or cancel, otherwise None.
+        raw: The notification, for ``"unexpected_status"``; else None.
     """
 
     def __init__(
@@ -109,11 +121,18 @@ class WriteOutcomeUnknownError(NetworkError):
         reason: str,
         cid: int | None = None,
         cid_date: str | None = None,
+        cid_dates: tuple[str, ...] = (),
         id: int | None = None,
+        status: Any = None,
+        raw: Any = None,
     ) -> None:
-        super().__init__(message, retryable=False, outcome_unknown=True)
+        super().__init__(
+            message, retryable=False, outcome_unknown=True, raw=raw
+        )
         self.event = event
         self.reason = reason
+        self.status = status
         self.cid = cid
         self.cid_date = cid_date
+        self.cid_dates = cid_dates
         self.id = id
