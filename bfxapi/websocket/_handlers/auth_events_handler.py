@@ -1,11 +1,13 @@
+import logging
 from typing import Any
 
 from pyee.base import EventEmitter
 
 from bfxapi.types import serializers
-from bfxapi.types.dataclasses import FundingOffer, Order
 from bfxapi.types.labeler import _Serializer, decimal_mode_scope
-from bfxapi.types.notification import _Notification
+from bfxapi.types.notification import Notification, _Notification
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class AuthEventsHandler:
@@ -99,22 +101,86 @@ class AuthEventsHandler:
                 self.__event_emitter.emit(event, data)
 
     def __notification(self, stream: Any) -> None:
+        kind = (
+            stream[1]
+            if isinstance(stream, list)
+            and len(stream) > 1
+            and isinstance(stream[1], str)
+            else None
+        )
+
         event: str = "notification"
+        data_serializer: _Serializer[Any] | None = None
 
-        serializer: _Notification[Any] = _Notification[None](serializer=None)
+        if kind in ("on-req", "ou-req", "oc-req"):
+            event, data_serializer = f"{kind}-notification", serializers.Order
 
-        if stream[1] in ("on-req", "ou-req", "oc-req"):
-            event, serializer = (
-                f"{stream[1]}-notification",
-                _Notification[Order](serializer=serializers.Order),
+        if kind in ("fon-req", "foc-req"):
+            event, data_serializer = (
+                f"{kind}-notification",
+                serializers.FundingOffer,
             )
 
-        if stream[1] in ("fon-req", "foc-req"):
-            event, serializer = (
-                f"{stream[1]}-notification",
-                _Notification[FundingOffer](
-                    serializer=serializers.FundingOffer
-                ),
+        if data_serializer is not None:
+            typed = _Notification[Any](serializer=data_serializer)
+
+            try:
+                # The well-formed path, unchanged.
+                parsed = typed.parse(*stream)
+            except (TypeError, AssertionError, IndexError):
+                # DATA is null, empty or malformed (e.g. a `fon-req` ERROR
+                # whose DATA is null): fall through to the envelope so the
+                # refusal still reaches the caller with data=None.
+                pass
+            else:
+                # Emitted outside the try: a listener's own TypeError must
+                # never be mistaken for malformed DATA.
+                self.__event_emitter.emit(event, parsed)
+
+                return
+
+        notification = AuthEventsHandler.__parse_envelope(event, stream)
+
+        if notification is None:
+            return
+
+        if data_serializer is not None:
+            if not _is_empty_data(notification.data):
+                _LOGGER.warning(
+                    "%s: notification DATA does not match the %s layout; "
+                    "emitted with data=None (status=%s).",
+                    event,
+                    data_serializer.name,
+                    notification.status,
+                )
+
+            notification.data = None
+
+        self.__event_emitter.emit(event, notification)
+
+    @staticmethod
+    def __parse_envelope(event: str, stream: Any) -> Notification[Any] | None:
+        """The notification with DATA untyped, or None if unparseable.
+
+        A frame that is not even the 8-field notification array is logged
+        (event name and shape only) and skipped, so one malformed frame never
+        ends the receive loop.
+        """
+        try:
+            return _Notification[Any](serializer=None).parse(*stream)
+        except (TypeError, AssertionError, IndexError):
+            _LOGGER.warning(
+                "%s: unparseable notification frame skipped (%s, length %s).",
+                event,
+                type(stream).__name__,
+                len(stream) if isinstance(stream, list) else "n/a",
             )
 
-        self.__event_emitter.emit(event, serializer.parse(*stream))
+            return None
+
+
+def _is_empty_data(data: Any) -> bool:
+    """DATA with nothing to type: null, [] or [None]."""
+    return data is None or (
+        isinstance(data, list) and all(item is None for item in data)
+    )
