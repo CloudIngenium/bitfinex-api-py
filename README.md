@@ -317,6 +317,48 @@ await bfx.wss.inputs.submit_order_multi([
 ])
 ```
 
+## Waiting for Bitfinex's answer to a write (`confirm=True`)
+
+**Requires user authentication.**
+
+By default every input returns as soon as its frame is sent, and Bitfinex answers it later with an `n` notification (`on-req`, `ou-req`, `oc-req`, `fon-req`, `foc-req`). \
+`submit_order`, `update_order`, `cancel_order`, `submit_funding_offer` and `cancel_funding_offer` also take `confirm=True` (and `confirm_timeout`, 30 seconds by default). The call then waits for the notification that answers this write:
+
+* `SUCCESS`: it returns the `Notification` (`Notification[Order]` or `Notification[FundingOffer]`).
+* `ERROR` or `FAILURE` (any case): it raises `bfxapi.websocket.exceptions.WebSocketRefusedWriteError`, a `bfxapi.rest.RefusedWriteError` with the same attributes (`text`, `notification_status`, `order_gone`...).
+* any other status (`INFO`, `PENDING`, empty, missing...): it raises `WriteOutcomeUnknownError` with `reason="unexpected_status"`; its `status` and `raw` attributes carry what arrived.
+* no answer within `confirm_timeout` (`reason="timeout"`), or the socket closes or drops first, or the send itself raises a connection-closed error, since the frame may already be on the wire (`reason="connection_closed"`): it raises `WriteOutcomeUnknownError` (a `NetworkError` with `outcome_unknown=True`, never `retryable`). Bitfinex may or may not have applied the write: reconcile instead of resending. Its `id` attribute, or its `cid` and `cid_dates`, name what to look for: reconcile a cid on every date in `cid_dates` (an order sent within 300 seconds of 00:00 UTC may be filed under the adjacent date too; `cid_date` stays the send date). The client never resends a write. Anything else the send raises (`ActionRequiresAuthentication`, `ConnectionNotOpen`...) is raised unchanged, as without `confirm`.
+
+```python
+from bfxapi.websocket.exceptions import WebSocketRefusedWriteError, WriteOutcomeUnknownError
+
+try:
+    notification = await bfx.wss.inputs.submit_order(
+        type="EXCHANGE LIMIT", symbol="tBTCUSD", amount="0.1", price="30000",
+        cid=1733300000000, confirm=True)
+    print(notification.data.id)
+except WebSocketRefusedWriteError as error:
+    print(f"Refused: {error.text}")
+except WriteOutcomeUnknownError as error:
+    print(f"Unknown: reconcile cid {error.cid} on each of {error.cid_dates}")
+```
+
+How an answer is matched to its write:
+
+| Write | Notification | Matched on |
+|---|---|---|
+| `submit_order` | `on-req` | the order's `cid` (generated, from epoch milliseconds, when none is given), the UTC date of its creation time (either date near midnight) and, when the notification carries them, the symbol and the original amount (8 decimals) |
+| `update_order` | `ou-req` | the order `id` |
+| `cancel_order` | `oc-req` | the order `id`, or `cid` plus `cid_date` (one of them is required) |
+| `submit_funding_offer` | `fon-req` | symbol, type, period, amount (8 decimals) and, except for `FRRDELTA*` offers, the rate (8 decimals; a lone 5-significant-digit match also counts) |
+| `cancel_funding_offer` | `foc-req` | the offer `id` |
+
+A notification that names no pending write, or carries no order or offer data, settles nothing (a refusal like that ends in the timeout). \
+Limits: Bitfinex sends an account's notifications to all of its sessions, so an update or cancel of the same id, or an identical funding offer, made over REST or another socket at the same time can answer a waiting write. \
+`fon-req` carries no client id: two identical offers in flight settle oldest first, and with `confirm=True` a LIMIT rate with more than 8 decimals raises `FundingOfferParameterError` and sends nothing. \
+A socket authenticated with a `filters` list that lacks `"notify"` raises `ValueError` for `confirm=True` and sends nothing: the answer would never arrive. \
+`submit_order_multi`, `cancel_order_multi` and `calc` take no `confirm`.
+
 # Advanced features
 
 ## Using custom notifications

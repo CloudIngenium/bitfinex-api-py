@@ -23,6 +23,7 @@ from websockets.exceptions import (
 from bfxapi._utils.financial_json import financial_decode_options
 from bfxapi._utils.json_encoder import JSONEncoder
 from bfxapi.exceptions import InvalidCredentialError
+from bfxapi.types.notification import Notification
 from bfxapi.websocket._connection import Connection
 from bfxapi.websocket._event_emitter import BfxEventEmitter, Handler
 from bfxapi.websocket._handlers import AuthEventsHandler
@@ -38,6 +39,7 @@ from bfxapi.websocket.exceptions import (
 
 from .bfx_websocket_bucket import BfxWebSocketBucket
 from .bfx_websocket_inputs import BfxWebSocketInputs
+from .write_confirmations import Expectation, WriteConfirmations
 
 
 class _Credentials(TypedDict):
@@ -186,8 +188,12 @@ class BfxWebSocketClient(Connection):
             event_emitter=self.__event_emitter, decimal_mode=decimal_mode
         )
 
+        # The confirm=True writes waiting for their `n` notification.
+        self.__confirmations = WriteConfirmations(decimal_mode=decimal_mode)
+
         self.__inputs = BfxWebSocketInputs(
-            handle_websocket_input=self.__handle_websocket_input
+            handle_websocket_input=self.__handle_websocket_input,
+            confirm_websocket_input=self.__confirm_websocket_input,
         )
 
         @self.__event_emitter.listens_to("error")
@@ -597,6 +603,16 @@ class BfxWebSocketClient(Connection):
                 future.cancel()
 
     async def __connect(self) -> None:
+        try:
+            await self.__serve()
+        finally:
+            # Whatever ended this socket (a close, a drop, a reconnect), a
+            # confirmed write still waiting will get no answer on it.
+            self.__confirmations.fail_all(
+                "the connection closed before Bitfinex answered"
+            )
+
+    async def __serve(self) -> None:
         async with websockets.asyncio.client.connect(self._host) as websocket:
             # A new socket is a new connection scope: without this the
             # once-per-connection events (open, authenticated, and every
@@ -704,6 +720,9 @@ class BfxWebSocketClient(Connection):
                         # opt-in listener (upstream issue #252) gets None.
                         self.__event_emitter.emit("heartbeat", None)
                     else:
+                        if message[1] == "n":
+                            self.__confirmations.on_notification(message[2])
+
                         self.__handler.handle(message[1], message[2])
 
     async def __new_bucket(self, timeout: float) -> BfxWebSocketBucket:
@@ -877,6 +896,45 @@ class BfxWebSocketClient(Connection):
         await self._websocket.send(
             json.dumps([0, event, None, data], cls=JSONEncoder)
         )
+
+    async def __confirm_websocket_input(
+        self, event: str, data: Any, expectation: Expectation, timeout: float
+    ) -> Notification[Any]:
+        """Send ``event`` and wait for the notification ``expectation``
+        names. The waiter exists before the frame leaves, so an answer that
+        beats the send still finds it. A send that raises leaves nothing
+        waiting. A connection-closed error from the send becomes
+        `WriteOutcomeUnknownError` (``reason="connection_closed"``): the
+        frame may already be on the wire. Anything else the send raises
+        (ActionRequiresAuthentication, ConnectionNotOpen, a cancellation)
+        is re-raised unchanged, as the unconfirmed input raises it."""
+        filters = (
+            self.__credentials.get("filters") if self.__credentials else None
+        )
+        if filters and "notify" not in filters:
+            raise ValueError(
+                f"{event} with confirm=True needs the 'notify' auth filter: "
+                f"the socket was authenticated with {filters!r}, so the "
+                "notification it waits for would never arrive"
+            )
+
+        waiter = self.__confirmations.register(expectation)
+
+        try:
+            await self.__handle_websocket_input(event, data)
+        except ConnectionClosed as error:
+            self.__confirmations.discard(waiter)
+            raise self.__confirmations.outcome_unknown(
+                expectation,
+                "connection_closed",
+                f"the connection closed while the frame was being sent "
+                f"({error})",
+            ) from error
+        except BaseException:
+            self.__confirmations.discard(waiter)
+            raise
+
+        return await self.__confirmations.wait(waiter, timeout)
 
     def on(
         self, event: str, callback: Handler | None = None
