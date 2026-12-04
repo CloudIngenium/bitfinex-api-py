@@ -1,4 +1,5 @@
 import dataclasses
+import datetime
 import re
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
@@ -202,10 +203,18 @@ def _positive_int(name: str, value: Any, *, maximum: int = _INT64_MAX) -> int:
 
 
 def _order_ids(ids: Sequence[int | str]) -> list[int]:
-    """Order ids as the int64 array Bitfinex documents for ``id``."""
+    """Order ids as the int64 array Bitfinex documents for ``id``.
+
+    An empty list raises: Bitfinex may read ``"id": []`` as no filter and
+    answer with every active order, the opposite of what was asked.
+    """
     if isinstance(ids, str | bytes) or not isinstance(ids, Sequence):
         raise RequestParameterError(
             f"ids must be a list of order ids, got {type(ids).__name__}"
+        )
+    if len(ids) == 0:
+        raise RequestParameterError(
+            "ids must name at least one order id; pass None for every order"
         )
     return [_positive_int(f"ids[{i}]", value) for i, value in enumerate(ids)]
 
@@ -220,6 +229,22 @@ def _with_position_id(body: dict[str, Any], id: Any) -> dict[str, Any]:
 
 # A Bitfinex cid date: the UTC day the cid was set on.
 _CID_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _check_cid_date(cid_date: Any) -> None:
+    """Raise RequestParameterError unless ``cid_date`` is ``YYYY-MM-DD``
+    and a real calendar date (``2026-02-30`` is refused)."""
+    if not (isinstance(cid_date, str) and _CID_DATE.fullmatch(cid_date)):
+        raise RequestParameterError(
+            f"cid_date must be YYYY-MM-DD, got {cid_date!r}"
+        )
+    try:
+        datetime.date.fromisoformat(cid_date)
+    except ValueError:
+        raise RequestParameterError(
+            f"cid_date must be a real calendar date, got {cid_date!r}"
+        ) from None
+
 
 _EMAIL = re.compile(r"[^\s@]+@[^\s@]+")
 
@@ -575,8 +600,8 @@ class RestAuthEndpoints(Interface):
         *,
         symbol: str | None = None,
         ids: Sequence[int | str] | None = None,
-        gid: int | None = None,
-        cid: int | None = None,
+        gid: int | str | None = None,
+        cid: int | str | None = None,
         cid_date: str | None = None,
     ) -> list[Order]:
         """Active orders, optionally narrowed to one pair, some order ids,
@@ -587,15 +612,20 @@ class RestAuthEndpoints(Interface):
             ids: Order ids (``id``, an int64 array). Ints are the documented
                 type; strings of digits (``"1234567"``) are still accepted,
                 as the old ``list[str]`` annotation invited, and are sent
-                as JSON numbers. Anything else raises.
-            gid: Group id filter.
-            cid: Client id filter; Bitfinex needs ``cid_date`` with it.
-            cid_date: The cid's UTC day, ``YYYY-MM-DD``; only with ``cid``.
+                as JSON numbers. An empty list raises (pass None for every
+                order). Anything else raises.
+            gid: Group id filter: a positive int, or a digit string sent
+                as a number.
+            cid: Client id filter, checked like ``gid``; Bitfinex needs
+                ``cid_date`` with it.
+            cid_date: The cid's UTC day, ``YYYY-MM-DD`` and a real calendar
+                date; only with ``cid``.
 
         Raises:
-            RequestParameterError: an id that is not a positive integer,
-                ``cid`` without ``cid_date`` (or the reverse), or a
-                ``cid_date`` not shaped ``YYYY-MM-DD``; nothing is sent.
+            RequestParameterError: an empty ``ids``, an id, ``gid`` or
+                ``cid`` that is not a positive integer, ``cid`` without
+                ``cid_date`` (or the reverse), or a ``cid_date`` not shaped
+                ``YYYY-MM-DD`` or not a real date; nothing is sent.
 
         https://docs.bitfinex.com/reference/rest-auth-retrieve-orders
         """
@@ -604,12 +634,8 @@ class RestAuthEndpoints(Interface):
                 "cid and cid_date go together: Bitfinex filters by client "
                 "id only with the cid's date"
             )
-        if cid_date is not None and not (
-            isinstance(cid_date, str) and _CID_DATE.fullmatch(cid_date)
-        ):
-            raise RequestParameterError(
-                f"cid_date must be YYYY-MM-DD, got {cid_date!r}"
-            )
+        if cid_date is not None:
+            _check_cid_date(cid_date)
         if symbol is None:
             endpoint = "auth/r/orders"
         else:
@@ -617,8 +643,8 @@ class RestAuthEndpoints(Interface):
 
         body = {
             "id": None if ids is None else _order_ids(ids),
-            "gid": gid,
-            "cid": cid,
+            "gid": None if gid is None else _positive_int("gid", gid),
+            "cid": None if cid is None else _positive_int("cid", cid),
             "cid_date": cid_date,
         }
         return [

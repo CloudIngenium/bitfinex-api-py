@@ -75,10 +75,13 @@ class TestGetOrdersFilters:
         ep.get_orders(ids=(5,))
         assert _sent(m)[2] == {"id": [5]}
 
-    def test_empty_ids_list_kept(self) -> None:
+    @pytest.mark.parametrize("ids", [[], ()])
+    def test_empty_ids_refused_before_sending(self, ids: Any) -> None:
+        # ``"id": []`` may read as no filter and list every active order.
         ep, m = _endpoint()
-        ep.get_orders(ids=[])
-        assert _sent(m)[2] == {"id": []}
+        with pytest.raises(RequestParameterError, match="at least one"):
+            ep.get_orders(ids=ids)
+        m.post.assert_not_called()
 
     @pytest.mark.parametrize(
         "ids",
@@ -143,6 +146,44 @@ class TestGetOrdersFilters:
         ep, m = _endpoint()
         with pytest.raises(RequestParameterError, match="YYYY-MM-DD"):
             ep.get_orders(cid=1, cid_date=cid_date)
+        m.post.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "cid_date", ["2026-02-30", "2026-13-01", "2026-00-10", "2025-02-29"]
+    )
+    def test_cid_date_must_be_a_real_calendar_date(self, cid_date: str) -> None:
+        ep, m = _endpoint()
+        with pytest.raises(RequestParameterError, match="real calendar date"):
+            ep.get_orders(cid=1, cid_date=cid_date)
+        m.post.assert_not_called()
+
+    def test_leap_day_cid_date_accepted(self) -> None:
+        ep, m = _endpoint()
+        ep.get_orders(cid=1, cid_date="2028-02-29")
+        assert _sent(m)[2] == {"cid": 1, "cid_date": "2028-02-29"}
+
+    @pytest.mark.parametrize("name", ["gid", "cid"])
+    def test_digit_string_gid_cid_sent_as_numbers(self, name: str) -> None:
+        ep, m = _endpoint()
+        kwargs: dict[str, Any] = {name: "123"}
+        if name == "cid":
+            kwargs["cid_date"] = "2026-12-01"
+        ep.get_orders(**kwargs)
+        assert _sent(m)[2][name] == 123
+
+    @pytest.mark.parametrize("name", ["gid", "cid"])
+    @pytest.mark.parametrize(
+        "value", [0, -1, True, 1.5, "abc", "-1", " 1", "", 2**63, [1]]
+    )
+    def test_bad_gid_cid_raise_before_sending(
+        self, name: str, value: Any
+    ) -> None:
+        ep, m = _endpoint()
+        kwargs: dict[str, Any] = {name: value}
+        if name == "cid":
+            kwargs["cid_date"] = "2026-12-01"
+        with pytest.raises(RequestParameterError, match=name):
+            ep.get_orders(**kwargs)
         m.post.assert_not_called()
 
 
