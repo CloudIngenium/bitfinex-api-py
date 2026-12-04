@@ -5,6 +5,7 @@ from ._interfaces.rest_auth_endpoints import (
 )
 from .exceptions import (
     AuthenticationError,
+    EmptyLastReplyError,
     NotFoundError,
     RefusedWriteError,
     UnexpectedReplyError,
@@ -14,6 +15,7 @@ __all__ = [
     "DEFAULT_REFUSED_WRITES",
     "AuthenticationError",
     "BfxRestInterface",
+    "EmptyLastReplyError",
     "NotFoundError",
     "RefusedWriteError",
     "RefusedWrites",

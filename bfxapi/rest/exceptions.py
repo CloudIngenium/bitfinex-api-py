@@ -7,7 +7,7 @@ clause keeps catching it. `UnexpectedApiError` is still a `RuntimeError`,
 `AuthenticationError` is still an `UnexpectedApiError`, `NotFoundError` is
 still an `InvalidResponseError`, and `NonFiniteNumberError` and
 `FundingOfferParameterError` are both a `RequestParameterError` and a
-`ValueError`.
+`ValueError`, and `EmptyLastReplyError` is still a `TypeError`.
 
 The one deliberate exception is `RefusedWriteError`: the same failure (a
 write answered HTTP 200 with an ERROR/FAILURE notification) raised nothing
@@ -191,12 +191,23 @@ class NetworkError(BfxApiError):
 
 class UnexpectedReplyError(BfxApiError, ValueError):
     """A reply decoded as JSON but did not have the shape the endpoint
-    documents (``ext/vasps`` answering an object, or no row parsing).
+    documents (``ext/vasps`` answering an object, or no row parsing, or a
+    ``/last`` section answering something other than a row).
 
     Still a `ValueError`, which is what the same failure raised before.
 
     Attributes:
         raw: The decoded reply.
+    """
+
+
+class EmptyLastReplyError(UnexpectedReplyError, TypeError):
+    """A ``.../last`` section answered ``null`` or ``[]``: Bitfinex's reply
+    (HTTP 200) for an unknown or empty key, such as a misspelt symbol or a
+    funding candle without a period selector (G71).
+
+    Still the `TypeError` that unpacking the ``null`` reply raised before,
+    and an `UnexpectedReplyError` (so a `ValueError` and a `BfxApiError`).
     """
 
 

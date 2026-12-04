@@ -5,7 +5,11 @@ from typing import Any, Literal, cast
 from bfxapi._utils.json_encoder import _NonFiniteNumber, _plain_decimal
 from bfxapi.rest._interface import Interface
 from bfxapi.rest._limits import _PACKAGE_DIR, clamp_limit
-from bfxapi.rest.exceptions import NonFiniteNumberError, UnexpectedReplyError
+from bfxapi.rest.exceptions import (
+    EmptyLastReplyError,
+    NonFiniteNumberError,
+    UnexpectedReplyError,
+)
 from bfxapi.types import (
     Candle,
     DerivativesStatus,
@@ -96,13 +100,19 @@ def _last_row(path: str, data: Any) -> list[Any]:
     Bitfinex answers ``/last`` for an unknown or empty key (a misspelt
     symbol, a funding candle without a period selector) with HTTP 200 and
     the body ``null``, where ``/hist`` answers ``[]``. Raises
-    `UnexpectedReplyError` (a `ValueError`) for that, or any non-list
-    reply, instead of a bare `TypeError` from unpacking it.
+    `EmptyLastReplyError` (still a `TypeError`, and an
+    `UnexpectedReplyError`) for ``null`` or ``[]``, and
+    `UnexpectedReplyError` for any other non-list reply, instead of an
+    error from unpacking it that names no endpoint.
     """
+    if data is None or data == []:
+        raise EmptyLastReplyError(
+            f"{path}: expected a row, got {data!r} (unknown or empty key)",
+            raw=data,
+        )
     if not isinstance(data, list):
         raise UnexpectedReplyError(
-            f"{path}: expected a row, got {type(data).__name__}"
-            + (" (unknown or empty key)" if data is None else ""),
+            f"{path}: expected a row, got {type(data).__name__}",
             raw=data,
         )
     return data
@@ -372,7 +382,7 @@ class RestPublicEndpoints(Interface):
         the suffix into ``symbol`` yourself. Bitfinex answers a malformed
         selector with an empty array rather than an error, so a typo here is
         indistinguishable from "no data". (``/last`` answers ``null``
-        instead; :meth:`get_candles_last` raises `UnexpectedReplyError`.)
+        instead; :meth:`get_candles_last` raises `EmptyLastReplyError`.)
         """
         key = _candle_key(
             tf, symbol, period, aggregation, period_start, period_end
@@ -399,9 +409,9 @@ class RestPublicEndpoints(Interface):
         """Most recent candle. See :meth:`get_candles_hist` for the period
         selector arguments.
 
-        Raises `UnexpectedReplyError` (a `ValueError`) when Bitfinex answers
-        ``null``: an unknown symbol, or a funding candle without a period
-        selector."""
+        Raises `EmptyLastReplyError` (a `TypeError` and an
+        `UnexpectedReplyError`) when Bitfinex answers ``null``: an unknown
+        symbol, or a funding candle without a period selector."""
         key = _candle_key(
             tf, symbol, period, aggregation, period_start, period_end
         )
