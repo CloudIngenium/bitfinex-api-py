@@ -411,7 +411,8 @@ class TestBuckets:
 
 
 def _rejection(sub_id: str, channel: str = "ticker") -> str:
-    # What Bitfinex answers a subscribe it refuses with.
+    # What Bitfinex answers a subscribe it refuses with: it echoes subId
+    # (captured 2026-12-04, docs/evidence/ws-subscribe-error-2026-12-04.json).
     return json.dumps(
         {
             "event": "error",

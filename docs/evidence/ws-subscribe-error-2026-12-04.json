@@ -1,0 +1,16 @@
+{
+  "captured_at": "2026-12-04",
+  "source": "wss://api-pub.bitfinex.com/ws/2 (public, unauthenticated; no keys)",
+  "purpose": "Shape of the frame Bitfinex sends for a refused subscribe: it echoes subId, which the bucket uses to drop the pending subscription.",
+  "sent": [
+    {"event": "subscribe", "channel": "ticker", "symbol": "tNOTAREALPAIR", "subId": "probe-1"},
+    {"event": "subscribe", "channel": "ticker", "symbol": "tBTCUSD", "subId": "probe-2"},
+    {"event": "subscribe", "channel": "ticker", "symbol": "tBTCUSD", "subId": "probe-3"}
+  ],
+  "received": [
+    {"event": "info", "version": 2, "platform": {"status": 1}},
+    {"channel": "ticker", "symbol": "tNOTAREALPAIR", "subId": "probe-1", "event": "error", "msg": "symbol: invalid", "code": 10300, "pair": "NOTAREALPAIR"},
+    {"event": "subscribed", "channel": "ticker", "chanId": 215397, "symbol": "tBTCUSD", "subId": "probe-2", "pair": "BTCUSD"},
+    {"channel": "ticker", "symbol": "tBTCUSD", "subId": "probe-3", "event": "error", "msg": "subscribe: dup", "code": 10301, "chanId": 215397, "pair": "BTCUSD"}
+  ]
+}

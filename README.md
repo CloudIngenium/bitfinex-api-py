@@ -251,6 +251,10 @@ def on_subscribed(subscription: subscriptions.Subscription):
         print(f"{subscription['symbol']}: {subscription['sub_id']}") # tBTCUSD: f2757df2-7e11-4244-9bb7-a53b7343bef8
 ```
 
+### Refused subscriptions
+
+Bitfinex refuses a subscribe it cannot serve (an unknown symbol, code `10300`; a duplicate, code `10301`) with an `error` frame that echoes the `subId` ([captured 2026-12-04](docs/evidence/ws-subscribe-error-2026-12-04.json)). The client drops that subscription, logs it at ERROR and emits a `SubscriptionRejectedError` (with `sub_id`, `channel`, `code` and `msg`) on the `error` event; the client's default `error` listener also logs it at CRITICAL. A refused subscription is never resent on a reconnect. After a refusal its `sub_id` is no longer known: `unsubscribe` and `resubscribe` raise `UnknownSubscriptionError`, and the id can be reused. This applies whether or not the packet watchdog is on.
+
 ### Unsubscribing from a public channel
 
 It is possible to unsubscribe from a public channel at any time. \
@@ -314,7 +318,7 @@ bfx = Client(api_key=API_KEY, api_secret=API_SECRET, packet_watchdog_delay=60)
 - **Choosing the delay:** Bitfinex sends a heartbeat about every 15 s; use 60 s or more. A delay below 30 s (twice the heartbeat) is accepted but logs a WARNING when the client is built, since a healthy connection can then be reconnected between two heartbeats. Zero, a negative number, NaN, infinity or a non-number raises `ValueError`/`TypeError` when the client is built.
 - **Limits:** the watchdog is per connection, not per channel: one channel that goes quiet while another on the same bucket socket keeps talking is not detected (watch the `heartbeat` event for that). Sequence-number auditing (Bitfinex's `SEQ_ALL` flag, `seqAudit` in bitfinex-api-node) is not implemented.
 - **Known unknown:** whether Bitfinex keeps sending heartbeats during a maintenance window (info `20060` to `20061`) is not confirmed. If it does not, a window longer than the delay makes the watchdog reconnect during maintenance.
-- **Refused subscriptions:** a subscribe Bitfinex answers with `{"event": "error", ...}` is dropped (logged at ERROR, and a `SubscriptionRejectedError` with its `sub_id`, `channel`, `code` and `msg` on the `error` event): it is never resent on a reconnect, and a bucket that holds only refused subscriptions is not watched.
+- **Refused subscriptions** are dropped, so a bucket that holds only refused subscriptions is not watched (see [Refused subscriptions](#refused-subscriptions)).
 
 ## REST `limit` maxima
 
