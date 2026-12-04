@@ -158,7 +158,9 @@ class BfxWebSocketClient(Connection):
                 a WARNING says so once per subscription) and check
                 it against each checksum Bitfinex sends. A mismatch emits
                 ``checksum-mismatch`` with the subscription and a
-                `ChecksumMismatch` (symbol, expected, computed); resync with
+                `ChecksumMismatch` (symbol, expected, computed, reason;
+                expected and computed are None when reason is
+                ``"book-error"``); resync with
                 `resubscribe`. Read a book with `get_order_book`. False (the
                 default) keeps no book and emits nothing new.
             packet_watchdog_delay: Seconds without a single frame
