@@ -107,6 +107,12 @@ MONETARY_FIELDS: frozenset[str] = frozenset(
         "sum_selling_amount",
         "buying_weighted_price",
         "selling_weighted_price",
+        # Candle OHLC (high/low above) and Liquidation (base_price above):
+        # left out, these stayed float beside Decimal siblings in decimal
+        # mode, so `close - low` raised TypeError (G53).
+        "open",
+        "close",
+        "liquidation_price",
     }
 )
 
