@@ -65,6 +65,9 @@ async def on_snapshot_dropped(dropped: SnapshotDropped):
     if dropped.snapshot == "fos":
         # The REST client is blocking: keep it off the event loop.
         offers = await asyncio.to_thread(bfx.rest.auth.get_funding_offers)
+        # `offers` was read before any `funding_offer_new/update/cancel` that arrives
+        # during the fetch: buffer those events and re-apply them on top of `offers`,
+        # or the older REST state overwrites the newer one. Reconnecting avoids the race.
         ...  # replace the bot's offer state with `offers`
     elif dropped.snapshot == "fcs":
         credits = await asyncio.to_thread(bfx.rest.auth.get_funding_credits)
