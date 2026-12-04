@@ -1,9 +1,11 @@
+import logging
 from typing import Any
 
 from pyee.base import EventEmitter
 
 from bfxapi.types import serializers
 from bfxapi.types.labeler import decimal_mode_scope
+from bfxapi.websocket.order_book import ManagedOrderBook
 from bfxapi.websocket.subscriptions import (
     Book,
     Candles,
@@ -15,6 +17,8 @@ from bfxapi.websocket.subscriptions import (
 
 _CHECKSUM = "cs"
 
+_LOGGER = logging.getLogger(__name__)
+
 _TRADE_EVENTS: dict[str, str] = {
     "te": "t_trade_execution",
     "tu": "t_trade_execution_update",
@@ -25,10 +29,33 @@ _TRADE_EVENTS: dict[str, str] = {
 
 class PublicChannelsHandler:
     def __init__(
-        self, event_emitter: EventEmitter, *, decimal_mode: bool | None = None
+        self,
+        event_emitter: EventEmitter,
+        *,
+        decimal_mode: bool | None = None,
+        manage_order_books: bool = False,
     ) -> None:
         self.__event_emitter = event_emitter
         self.__decimal_mode = decimal_mode
+        self.__manage_order_books = manage_order_books
+        # sub_id -> book; only ever filled with manage_order_books=True.
+        self.__order_books: dict[str, ManagedOrderBook] = {}
+        self.__unmanaged: set[str] = set()
+
+    def order_book(self, sub_id: str) -> ManagedOrderBook | None:
+        """A copy of the managed book of `sub_id`, None if there is none."""
+        book = self.__order_books.get(sub_id)
+
+        return book.copy() if book is not None else None
+
+    def forget_order_books(self, sub_ids: list[str] | None = None) -> None:
+        """Drop the managed books of `sub_ids` (all of them with None)."""
+        if sub_ids is None:
+            self.__order_books.clear()
+            return
+
+        for sub_id in sub_ids:
+            self.__order_books.pop(sub_id, None)
 
     def handle(self, subscription: Subscription, stream: list[Any]) -> None:
         # Parse under the owning client's decimal mode, not a global one.
@@ -41,6 +68,9 @@ class PublicChannelsHandler:
         elif subscription["channel"] == "trades":
             self.__trades_channel_handler(subscription, stream)
         elif subscription["channel"] == "book":
+            if self.__manage_order_books:
+                self.__manage_order_book(subscription, stream)
+
             if stream[0] == _CHECKSUM:
                 self.__checksum_handler(subscription, stream[1])
             else:
@@ -235,6 +265,52 @@ class PublicChannelsHandler:
                     serializers.Liquidation.parse(*entry),
                 )
             return
+
+    def __manage_order_book(
+        self, subscription: Book, stream: list[Any]
+    ) -> None:
+        """Keep the subscription's book and check it against every `cs`.
+
+        Fed the frames as decoded (before any Decimal conversion), so the
+        checksum hashes the numbers Bitfinex sent. A mismatch emits
+        ``checksum-mismatch`` on every checksum that disagrees, until the
+        consumer resyncs (``resubscribe``): the next snapshot replaces the
+        book.
+        """
+        sub_id, symbol = subscription["sub_id"], subscription["symbol"]
+
+        if stream[0] == _CHECKSUM:
+            book = self.__order_books.get(sub_id)
+
+            if book is not None and (mismatch := book.verify(stream[1])):
+                _LOGGER.warning(
+                    f"Order book checksum mismatch on {symbol} (sub_id "
+                    f"{sub_id!r}): expected {mismatch.expected}, computed "
+                    f"{mismatch.computed}; resubscribe to resync."
+                )
+
+                self.__event_emitter.emit(
+                    "checksum-mismatch", subscription, mismatch
+                )
+            return
+
+        if all(isinstance(entry, list) for entry in stream[0]):
+            try:
+                book = ManagedOrderBook(symbol, subscription["prec"])
+            except ValueError as error:
+                if sub_id not in self.__unmanaged:
+                    self.__unmanaged.add(sub_id)
+
+                    _LOGGER.warning(f"Book {sub_id!r} is not managed: {error}")
+                return
+
+            book.snapshot(stream[0])
+
+            self.__order_books[sub_id] = book
+            return
+
+        if (book := self.__order_books.get(sub_id)) is not None:
+            book.update(stream[0])
 
     def __checksum_handler(self, subscription: Book, value: int) -> None:
         self.__event_emitter.emit("checksum", subscription, value & 0xFFFFFFFF)

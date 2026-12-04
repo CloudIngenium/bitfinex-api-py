@@ -61,6 +61,11 @@ _COMMON = [
     "derivatives_status_update",
     "liquidation_feed_update",
     "checksum",
+    # Opt-in (manage_order_books=True): a book's local checksum disagreed
+    # with Bitfinex's. The listener gets the subscription and a
+    # ChecksumMismatch (symbol, expected, computed; no book data) and should
+    # resync with `resubscribe(subscription["sub_id"])`.
+    "checksum-mismatch",
     "order_new",
     "order_update",
     "order_cancel",

@@ -37,6 +37,7 @@ class Client:
         nonce_provider: Callable[[], int] | None = None,
         refused_writes: RefusedWrites = DEFAULT_REFUSED_WRITES,
         packet_watchdog_delay: float | None = None,
+        manage_order_books: bool = False,
     ) -> None:
         """
         Args:
@@ -81,6 +82,11 @@ class Client:
                 `BfxWebSocketClient` for what is watched; 60 or more is
                 recommended (Bitfinex heartbeats every ~15 s), and below 30
                 a WARNING is logged.
+            manage_order_books: Keep every book subscription locally and
+                check it against Bitfinex's checksums; a mismatch emits
+                ``checksum-mismatch`` (resync with ``wss.resubscribe``).
+                False (the default) changes nothing. See
+                `BfxWebSocketClient`.
         """
         if nonce_provider is not None and not callable(nonce_provider):
             raise TypeError(
@@ -142,4 +148,5 @@ class Client:
             decimal_mode=scoped_decimal_mode,
             nonce_provider=nonce_provider,
             packet_watchdog_delay=packet_watchdog_delay,
+            manage_order_books=manage_order_books,
         )
