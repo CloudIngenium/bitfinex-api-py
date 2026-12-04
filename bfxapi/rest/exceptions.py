@@ -5,7 +5,8 @@ builtin) that the same failure raised before, so an existing `except`
 clause keeps catching it. `UnexpectedApiError` is still a `RuntimeError`,
 `InvalidResponseError` is still a `requests.exceptions.JSONDecodeError`,
 `AuthenticationError` is still an `UnexpectedApiError`, `NotFoundError` is
-still an `InvalidResponseError`, and `NonFiniteNumberError` is both a `RequestParameterError` and a
+still an `InvalidResponseError`, and `NonFiniteNumberError` and
+`FundingOfferParameterError` are both a `RequestParameterError` and a
 `ValueError`.
 
 The one deliberate exception is `RefusedWriteError`: the same failure (a
@@ -75,6 +76,40 @@ class NonFiniteNumberError(RequestParameterError, ValueError):
 
     def __init__(self, message: str, *, value: Any = None) -> None:
         super().__init__(message, raw=value)
+
+    @property
+    def value(self) -> Any:
+        return self.raw
+
+
+class FundingOfferParameterError(RequestParameterError, ValueError):
+    """A funding offer broke a documented rule and was refused locally.
+
+    Raised by REST ``submit_funding_offer`` and the WebSocket
+    ``submit_funding_offer`` input before the request is signed or the
+    frame is sent, so nothing reached Bitfinex: it is never `retryable` and
+    its outcome is never unknown. The rules (period an integer from 2 to
+    120, amount non-zero with at most 8 decimal places, a LIMIT rate above
+    0, flags only the documented offer flags) live in
+    `bfxapi._utils.funding_offer`.
+
+    Two bases, like `NonFiniteNumberError`: a `RequestParameterError`, what
+    the server's own parameter rejection (code 10020) raises over REST, and
+    a `ValueError`, what the WebSocket inputs raise for a bad argument.
+
+    Attributes:
+        raw: The rejected value.
+        value: The same object as `raw`.
+        field: The offer field it came in (``"period"``, ``"amount"``,
+            ``"rate"`` or ``"flags"``).
+    """
+
+    retryable: bool = False
+    outcome_unknown: bool = False
+
+    def __init__(self, message: str, *, field: str, value: Any = None) -> None:
+        super().__init__(message, raw=value)
+        self.field = field
 
     @property
     def value(self) -> Any:

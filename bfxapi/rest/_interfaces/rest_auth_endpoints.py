@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, cast, get_args
 
+from bfxapi._utils.funding_offer import check_funding_offer
 from bfxapi._utils.json_encoder import (
     _NonFiniteNumber,
     _plain_decimal,
@@ -872,6 +873,26 @@ class RestAuthEndpoints(Interface):
         *,
         flags: int | None = None,
     ) -> Notification[FundingOffer]:
+        """Submit a funding offer (rest-auth-submit-funding-offer).
+
+        Raises:
+            FundingOfferParameterError: (a RequestParameterError and a
+                ValueError) ``period`` is not an integer from 2 to 120,
+                ``amount`` is zero or has more than 8 decimal places, a
+                ``LIMIT`` offer's ``rate`` is not above 0, or ``flags``
+                holds anything but the documented offer flags (Hidden, 64).
+                Nothing is signed or sent. See `bfxapi._utils.funding_offer`.
+            NonFiniteNumberError: ``amount`` or ``rate`` is NaN or
+                infinite; nothing is signed or sent.
+        """
+        check_funding_offer(
+            "submit_funding_offer",
+            type=type,
+            amount=amount,
+            rate=rate,
+            period=period,
+            flags=flags,
+        )
         body = {
             "type": type,
             "symbol": symbol,
