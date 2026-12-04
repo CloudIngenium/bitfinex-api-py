@@ -704,7 +704,16 @@ class RestAuthEndpoints(Interface):
         price_aux_limit: str | float | Decimal | None = None,
         price_trailing: str | float | Decimal | None = None,
         tif: str | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> Notification[Order]:
+        """Update an open order (``auth/w/order/update``).
+
+        ``meta`` is the order metadata object, as on ``submit_order``
+        (e.g. ``{"aff_code": "..."}`` or ``{"make_visible": 1}``); left
+        out of the body when None.
+
+        https://docs.bitfinex.com/reference/rest-auth-update-order
+        """
         body = {
             "id": id,
             "amount": amount,
@@ -718,6 +727,7 @@ class RestAuthEndpoints(Interface):
             "price_aux_limit": price_aux_limit,
             "price_trailing": price_trailing,
             "tif": tif,
+            "meta": meta,
         }
 
         return _Notification[Order](serializers.Order).parse(

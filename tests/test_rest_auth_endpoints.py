@@ -486,12 +486,48 @@ class TestOrders:
                 "price_aux_limit": None,
                 "price_trailing": None,
                 "tif": None,
+                "meta": None,
             },
         )
         assert result.type == "ou-req"
         assert isinstance(result.data, Order)
         assert result.data.id == 1234567
         assert result.data.mts_update == 1609459300000
+
+    def test_update_order_with_meta(self):
+        ep, mock_m = _make_endpoint()
+        mock_m.post.return_value = _notification(_ORDER, kind="ou-req")
+        meta = {"aff_code": "bfxapi", "make_visible": 1}
+        ep.update_order(1234567, price="31000", meta=meta)
+        _, kwargs = mock_m.post.call_args
+        assert kwargs["body"]["meta"] == meta
+
+    def test_update_order_meta_reaches_the_wire_and_none_is_omitted(self):
+        """The signed body carries meta as an object; meta=None leaves the
+        key out entirely, like submit_order."""
+        ep = RestAuthEndpoints(
+            "https://api.example.com", api_key="k", api_secret="s"
+        )
+        sent: list[dict[str, Any]] = []
+
+        def _post(**kwargs: Any) -> requests.Response:
+            sent.append(json.loads(kwargs["data"]))
+            response = requests.Response()
+            response.status_code = 200
+            response._content = json.dumps(
+                _notification(_ORDER, kind="ou-req")
+            ).encode()
+            return response
+
+        with patch("requests.post", side_effect=_post):
+            ep.update_order(
+                1234567, price="31000", meta={"protect_selfmatch": 1}
+            )
+            ep.update_order(1234567, price="31000")
+
+        assert sent[0]["meta"] == {"protect_selfmatch": 1}
+        assert sent[0]["id"] == 1234567
+        assert "meta" not in sent[1]
 
     def test_cancel_order(self):
         ep, mock_m = _make_endpoint()

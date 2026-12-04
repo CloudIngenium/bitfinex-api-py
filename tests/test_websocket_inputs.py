@@ -88,6 +88,7 @@ class TestOrders:
                 "price_aux_limit": None,
                 "price_trailing": None,
                 "tif": None,
+                "meta": None,
             },
         )
 
@@ -104,6 +105,7 @@ class TestOrders:
             price_aux_limit="29000",
             price_trailing="10",
             tif="2021-01-02 00:00:00",
+            meta={"make_visible": 1, "protect_selfmatch": 1},
         )
         handler.assert_awaited_once_with(
             "ou",
@@ -120,6 +122,7 @@ class TestOrders:
                 "price_aux_limit": "29000",
                 "price_trailing": "10",
                 "tif": "2021-01-02 00:00:00",
+                "meta": {"make_visible": 1, "protect_selfmatch": 1},
             },
         )
 

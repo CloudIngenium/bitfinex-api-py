@@ -239,6 +239,7 @@ class BfxWebSocketInputs:
         price_aux_limit: str | float | Decimal | None = ...,
         price_trailing: str | float | Decimal | None = ...,
         tif: str | None = ...,
+        meta: dict[str, Any] | None = ...,
         confirm: Literal[False] = ...,
         confirm_timeout: float = ...,
     ) -> None: ...
@@ -259,6 +260,7 @@ class BfxWebSocketInputs:
         price_aux_limit: str | float | Decimal | None = ...,
         price_trailing: str | float | Decimal | None = ...,
         tif: str | None = ...,
+        meta: dict[str, Any] | None = ...,
         confirm: Literal[True],
         confirm_timeout: float = ...,
     ) -> Notification[Order]: ...
@@ -279,6 +281,7 @@ class BfxWebSocketInputs:
         price_aux_limit: str | float | Decimal | None = ...,
         price_trailing: str | float | Decimal | None = ...,
         tif: str | None = ...,
+        meta: dict[str, Any] | None = ...,
         confirm: bool = ...,
         confirm_timeout: float = ...,
     ) -> Notification[Order] | None: ...
@@ -298,10 +301,15 @@ class BfxWebSocketInputs:
         price_aux_limit: str | float | Decimal | None = None,
         price_trailing: str | float | Decimal | None = None,
         tif: str | None = None,
+        meta: dict[str, Any] | None = None,
         confirm: bool = False,
         confirm_timeout: float = DEFAULT_CONFIRM_TIMEOUT,
     ) -> Notification[Order] | None:
         """Send an ``ou`` input (ws-auth-input-order-update).
+
+        ``meta`` is the order metadata object, as on ``submit_order``
+        (e.g. ``{"make_visible": 1}`` or ``{"protect_selfmatch": 1}``);
+        left out of the input when None.
 
         With ``confirm=True``, waits for the ``ou-req`` notification of
         order ``id``.
@@ -331,6 +339,7 @@ class BfxWebSocketInputs:
                 "price_aux_limit": price_aux_limit,
                 "price_trailing": price_trailing,
                 "tif": tif,
+                "meta": meta,
             },
             expectation,
             confirm_timeout,
