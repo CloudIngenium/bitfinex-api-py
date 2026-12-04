@@ -1,3 +1,11 @@
+"""Events on the authenticated account channel (chanId 0).
+
+Notification frames whose DATA cannot be typed are emitted with
+``data=None`` and logged through this module's standard-library logger,
+``bfxapi.websocket._handlers.auth_events_handler`` (configure it through the
+root logging hierarchy), not through the client's own ``logger`` argument.
+"""
+
 import logging
 from typing import Any
 
@@ -121,40 +129,63 @@ class AuthEventsHandler:
                 serializers.FundingOffer,
             )
 
-        if data_serializer is not None:
-            typed = _Notification[Any](serializer=data_serializer)
+        notification = AuthEventsHandler.__parse_envelope(event, stream)
+
+        if notification is None:
+            return
+
+        if data_serializer is None:
+            # Untyped notification: DATA passes through as received.
+            self.__event_emitter.emit(event, notification)
+
+            return
+
+        if _fits(notification.data, data_serializer):
+            parsed: Notification[Any] | None = None
 
             try:
                 # The well-formed path, unchanged.
-                parsed = typed.parse(*stream)
-            except (TypeError, AssertionError, IndexError):
-                # DATA is null, empty or malformed (e.g. a `fon-req` ERROR
-                # whose DATA is null): fall through to the envelope so the
-                # refusal still reaches the caller with data=None.
+                parsed = _Notification[Any](serializer=data_serializer).parse(
+                    *stream
+                )
+            except (TypeError, AssertionError, IndexError, KeyError):
+                # Backstop for a list of the right length whose fields
+                # still do not parse: handled below like any other bad DATA.
                 pass
-            else:
+
+            if parsed is not None:
                 # Emitted outside the try: a listener's own TypeError must
                 # never be mistaken for malformed DATA.
                 self.__event_emitter.emit(event, parsed)
 
                 return
 
-        notification = AuthEventsHandler.__parse_envelope(event, stream)
+        # DATA is null, empty or malformed (e.g. a `fon-req` ERROR whose DATA
+        # is null): the notification still reaches the caller, with mts,
+        # type, status and text, and data=None.
+        status = notification.status
+        if isinstance(status, str) and status.upper() == "SUCCESS":
+            # The write went through, so the order/offer exists, yet the
+            # caller cannot see it: never quiet, whatever DATA looked like.
+            _LOGGER.error(
+                "%s: SUCCESS with unreadable DATA; the %s exists but is "
+                "untyped (emitted with data=None, status=%s).",
+                event,
+                "offer"
+                if data_serializer is serializers.FundingOffer
+                else "order",
+                status,
+            )
+        elif not _is_empty_data(notification.data):
+            _LOGGER.warning(
+                "%s: notification DATA does not match the %s layout; "
+                "emitted with data=None (status=%s).",
+                event,
+                data_serializer.name,
+                status,
+            )
 
-        if notification is None:
-            return
-
-        if data_serializer is not None:
-            if not _is_empty_data(notification.data):
-                _LOGGER.warning(
-                    "%s: notification DATA does not match the %s layout; "
-                    "emitted with data=None (status=%s).",
-                    event,
-                    data_serializer.name,
-                    notification.status,
-                )
-
-            notification.data = None
+        notification.data = None
 
         self.__event_emitter.emit(event, notification)
 
@@ -177,6 +208,22 @@ class AuthEventsHandler:
             )
 
             return None
+
+
+def _fits(data: Any, serializer: _Serializer[Any]) -> bool:
+    """Whether DATA has the shape `serializer` types: a list of at least its
+    required fields, possibly wrapped once (`[[...]]`) as Bitfinex sends it.
+
+    Anything else (null, a dict, a string, a number) is never typed: a long
+    enough string used to be split into characters and typed as garbage.
+    """
+    if not isinstance(data, list):
+        return False
+
+    if len(data) == 1 and isinstance(data[0], list):
+        data = data[0]
+
+    return len(data) >= serializer.required_length
 
 
 def _is_empty_data(data: Any) -> bool:

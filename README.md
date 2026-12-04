@@ -51,6 +51,8 @@ if notification.status == "ERROR":
     raise Exception(f"Something went wrong: {notification.text}")
 ```
 
+On the WebSocket, the `*-req-notification` events (`on-req-notification`, `fon-req-notification`, ...) are typed `Notification[Order | None]` / `Notification[FundingOffer | None]`: `notification.data` is `None` whenever Bitfinex sends no readable DATA (typically an `ERROR`), so read `status` and `text` before `data` (see [Creating a new order](#creating-a-new-order)).
+
 ## Authenticating in your account
 
 To authenticate in your account, you must provide a valid API-KEY and API-SECRET:
@@ -366,12 +368,16 @@ def on_order_new(order: Order):
     print(f"Successful new order for {order.symbol} at {order.price}$.")
 
 @bfx.wss.on("on-req-notification")
-def on_notification(notification: Notification[Order]):
+def on_notification(notification: Notification[Order | None]):
+    # Read status and text first: data is None when Bitfinex sends no
+    # readable DATA, which is typical of an ERROR.
     if notification.status == "ERROR":
         raise Exception(f"Something went wrong: {notification.text}")
 
 bfx.wss.run()
 ```
+
+On every `*-req-notification` event (`on-req`, `ou-req`, `oc-req`, `fon-req`, `foc-req`), `notification.data` is `None` when Bitfinex sends no readable DATA, typically with an `ERROR` status; `mts`, `type`, `status` and `text` are always set. Such a notification is still emitted, never dropped. DATA that is present but unreadable logs a WARNING, and a `SUCCESS` with unreadable DATA logs an ERROR (the order or offer exists, but untyped). These messages go to the standard-library logger `bfxapi.websocket._handlers.auth_events_handler` (configure it through the root `logging` hierarchy), not to the client's own `logger`.
 
 ---
 

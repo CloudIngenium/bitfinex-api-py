@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from bfxapi.types import dataclasses
+from bfxapi.types import dataclasses, serializers
 from bfxapi.types.notification import Notification
 from bfxapi.websocket._client.bfx_websocket_client import BfxWebSocketClient
 from bfxapi.websocket._handlers import AuthEventsHandler
@@ -90,11 +90,27 @@ _EMPTY = [None, [], [None]]
 
 # DATA that is there but does not fit the layout: emitted with data=None,
 # and a warning says so.
-_SHORT = [[1, 2, 3], [[1, 2, 3]], "oops", 42]
+# A 40-char string is longer than either layout: it used to be split into
+# characters and typed as a garbage Order/FundingOffer.
+_SHORT = [[1, 2, 3], [[1, 2, 3]], "oops", 42, {"a": 1}, "x" * 40]
+
+# A refusal: empty DATA is expected, malformed DATA warns.
+_REFUSED = ["ERROR", "FAILURE"]
+
+# The write went through but its DATA cannot be read: always an ERROR log.
+_SUCCEEDED = ["SUCCESS", "success"]
 
 
 def _frame(kind: str, data, status: str = "ERROR", text: str = "refused"):
     return [1700000000000, kind, None, None, data, None, status, text]
+
+
+def _only_record(caplog, level: int, event: str):
+    assert len(caplog.records) == 1
+    (record,) = caplog.records
+    assert record.levelno == level
+    assert event in record.getMessage()
+    return record
 
 
 def _handler():
@@ -111,13 +127,14 @@ def _emitted(emitter) -> tuple[str, Notification]:
 class TestHandler:
     @pytest.mark.parametrize("kind", _KINDS)
     @pytest.mark.parametrize("data", _EMPTY)
-    def test_empty_data_emits_the_notification_with_no_data(
-        self, kind, data, caplog
+    @pytest.mark.parametrize("status", _REFUSED)
+    def test_refusal_with_empty_data_emits_quietly(
+        self, kind, data, status, caplog
     ):
         handler, emitter = _handler()
 
         with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
-            handler.handle("n", _frame(kind, data))
+            handler.handle("n", _frame(kind, data, status))
 
         event, notification = _emitted(emitter)
         assert event == f"{kind}-notification"
@@ -127,26 +144,69 @@ class TestHandler:
             notification.type,
             notification.status,
             notification.text,
-        ) == (1700000000000, kind, "ERROR", "refused")
+        ) == (1700000000000, kind, status, "refused")
         assert caplog.records == []
 
     @pytest.mark.parametrize("kind", _KINDS)
     @pytest.mark.parametrize("data", _SHORT)
-    def test_malformed_data_emits_with_no_data_and_warns(
-        self, kind, data, caplog
+    @pytest.mark.parametrize("status", _REFUSED)
+    def test_refusal_with_malformed_data_emits_and_warns(
+        self, kind, data, status, caplog
     ):
         handler, emitter = _handler()
 
         with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
-            handler.handle("n", _frame(kind, data))
+            handler.handle("n", _frame(kind, data, status))
 
         event, notification = _emitted(emitter)
         assert event == f"{kind}-notification"
         assert notification.data is None
-        assert notification.status == "ERROR"
-        assert len(caplog.records) == 1
-        assert caplog.records[0].levelno == logging.WARNING
-        assert f"{kind}-notification" in caplog.records[0].getMessage()
+        assert notification.status == status
+        _only_record(caplog, logging.WARNING, f"{kind}-notification")
+
+    @pytest.mark.parametrize("kind", _KINDS)
+    @pytest.mark.parametrize("data", [*_EMPTY, *_SHORT])
+    @pytest.mark.parametrize("status", _SUCCEEDED)
+    def test_success_with_unreadable_data_logs_an_error(
+        self, kind, data, status, caplog
+    ):
+        handler, emitter = _handler()
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+            handler.handle("n", _frame(kind, data, status, "Submitted"))
+
+        event, notification = _emitted(emitter)
+        assert event == f"{kind}-notification"
+        assert notification.data is None
+        assert (notification.status, notification.text) == (
+            status,
+            "Submitted",
+        )
+        record = _only_record(caplog, logging.ERROR, f"{kind}-notification")
+        message = record.getMessage()
+        assert "SUCCESS with unreadable DATA" in message
+        assert ("offer" if kind.startswith("f") else "order") in message
+        # Event name and status only: never the payload.
+        assert repr(data) not in message or data is None
+
+    def test_a_parse_failure_past_the_shape_check_is_still_contained(
+        self, monkeypatch, caplog
+    ):
+        """The narrow except is a backstop: a list of the right length whose
+        fields still fail to parse is handled like any other bad DATA."""
+
+        def _boom(*_args):
+            raise KeyError("field")
+
+        monkeypatch.setattr(serializers.Order, "parse", _boom)
+        handler, emitter = _handler()
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+            handler.handle("n", _frame("on-req", [_ORDER]))
+
+        _, notification = _emitted(emitter)
+        assert notification.data is None
+        _only_record(caplog, logging.WARNING, "on-req-notification")
 
     @pytest.mark.parametrize(
         "stream",
@@ -243,13 +303,14 @@ class TestReceiveLoop:
 
     @pytest.mark.parametrize("kind", ["on-req", "fon-req"])
     @pytest.mark.parametrize("data", [*_EMPTY, *_SHORT])
+    @pytest.mark.parametrize("status", ["ERROR", "SUCCESS"])
     async def test_loop_survives_and_the_event_fires(
-        self, connect_each, kind, data
+        self, connect_each, kind, data, status
     ):
         connect_each(
             lambda: FakeWebSocket(
                 incoming=[
-                    json.dumps([0, "n", _frame(kind, data)]),
+                    json.dumps([0, "n", _frame(kind, data, status)]),
                     # A frame after the bad one: the loop must still be live.
                     json.dumps([0, "bu", [1.5, 2.5]]),
                 ]
@@ -262,7 +323,10 @@ class TestReceiveLoop:
         notifications = [e for e in captured if e[0] == f"{kind}-notification"]
         assert len(notifications) == 1
         assert notifications[0][1].data is None
-        assert notifications[0][1].text == "refused"
+        assert (notifications[0][1].status, notifications[0][1].text) == (
+            status,
+            "refused",
+        )
         assert [e[0] for e in captured][-1] == "balance_update"
 
     async def test_loop_survives_an_unparseable_frame(self, connect_each):
