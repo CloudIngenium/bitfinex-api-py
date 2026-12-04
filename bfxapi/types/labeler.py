@@ -57,7 +57,7 @@ MONETARY_FIELDS: frozenset[str] = frozenset(
         "min_collateral",
         "max_collateral",
         "next_funding_accrued",
-        "next_funding_step",
+        # not next_funding_step: an int accrual counter (G76)
         "open_interest",
         "order_price",
         "pl",

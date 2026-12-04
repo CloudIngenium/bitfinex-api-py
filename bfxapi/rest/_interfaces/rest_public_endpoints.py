@@ -90,6 +90,24 @@ def _query(**values: str | int | float | Decimal | None) -> dict[str, str]:
     }
 
 
+def _last_row(path: str, data: Any) -> list[Any]:
+    """The single row a ``.../last`` section returns.
+
+    Bitfinex answers ``/last`` for an unknown or empty key (a misspelt
+    symbol, a funding candle without a period selector) with HTTP 200 and
+    the body ``null``, where ``/hist`` answers ``[]``. Raises
+    `UnexpectedReplyError` (a `ValueError`) for that, or any non-list
+    reply, instead of a bare `TypeError` from unpacking it.
+    """
+    if not isinstance(data, list):
+        raise UnexpectedReplyError(
+            f"{path}: expected a row, got {type(data).__name__}"
+            + (" (unknown or empty key)" if data is None else ""),
+            raw=data,
+        )
+    return data
+
+
 class RestPublicEndpoints(Interface):
     """Public (unauthenticated) REST endpoints.
 
@@ -328,8 +346,9 @@ class RestPublicEndpoints(Interface):
     ) -> Statistic:
         limit = clamp_limit("get_stats_last", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
-        data = self._m.get(f"stats1/{resource}/last", params=params)
-        return serializers.Statistic.parse(*data)
+        path = f"stats1/{resource}/last"
+        data = self._m.get(path, params=params)
+        return serializers.Statistic.parse(*_last_row(path, data))
 
     def get_candles_hist(
         self,
@@ -352,7 +371,8 @@ class RestPublicEndpoints(Interface):
         ``period_start``/``period_end`` for an aggregated range — do not splice
         the suffix into ``symbol`` yourself. Bitfinex answers a malformed
         selector with an empty array rather than an error, so a typo here is
-        indistinguishable from "no data".
+        indistinguishable from "no data". (``/last`` answers ``null``
+        instead; :meth:`get_candles_last` raises `UnexpectedReplyError`.)
         """
         key = _candle_key(
             tf, symbol, period, aggregation, period_start, period_end
@@ -377,14 +397,19 @@ class RestPublicEndpoints(Interface):
         limit: int | None = None,
     ) -> Candle:
         """Most recent candle. See :meth:`get_candles_hist` for the period
-        selector arguments."""
+        selector arguments.
+
+        Raises `UnexpectedReplyError` (a `ValueError`) when Bitfinex answers
+        ``null``: an unknown symbol, or a funding candle without a period
+        selector."""
         key = _candle_key(
             tf, symbol, period, aggregation, period_start, period_end
         )
         limit = clamp_limit("get_candles_last", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
-        data = self._m.get(f"candles/{key}/last", params=params)
-        return serializers.Candle.parse(*data)
+        path = f"candles/{key}/last"
+        data = self._m.get(path, params=params)
+        return serializers.Candle.parse(*_last_row(path, data))
 
     def get_derivatives_status(
         self, keys: list[str] | Literal["ALL"]
@@ -475,8 +500,9 @@ class RestPublicEndpoints(Interface):
     ) -> Leaderboard:
         limit = clamp_limit("get_leaderboards_last", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
-        data = self._m.get(f"rankings/{resource}/last", params=params)
-        return serializers.Leaderboard.parse(*data)
+        path = f"rankings/{resource}/last"
+        data = self._m.get(path, params=params)
+        return serializers.Leaderboard.parse(*_last_row(path, data))
 
     def get_funding_stats(
         self,
