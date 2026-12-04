@@ -214,6 +214,10 @@ class _Serializer(Generic[T]):
 
         self.__optional_tail = optional_tail
 
+        # Whether nested lists are spliced in before labelling: a shape
+        # check must then count fields after flattening, not top-level ones.
+        self.flat = flat
+
         # The fewest fields a payload may carry and still parse: every label
         # but the optional tail (a flat serializer counts after flattening).
         self.required_length = len(labels) - optional_tail

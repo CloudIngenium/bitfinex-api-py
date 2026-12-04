@@ -53,6 +53,8 @@ if notification.status == "ERROR":
 
 On the WebSocket, the `*-req-notification` events (`on-req-notification`, `fon-req-notification`, ...) are typed `Notification[Order | None]` / `Notification[FundingOffer | None]`: `notification.data` is `None` whenever Bitfinex sends no readable DATA (typically an `ERROR`), so read `status` and `text` before `data` (see [Creating a new order](#creating-a-new-order)).
 
+Any other account frame that does not fit its layout is skipped and logged on the `bfxapi.websocket._handlers.auth_events_handler` logger (event name, layout and frame length only, never its contents), and the socket keeps running. A record event (`order_new`, `funding_offer_update`, `wallet_update`, `base_margin_info`, ...) with an unreadable record is not emitted (WARNING). A snapshot (`order_snapshot`, `position_snapshot`, `wallet_snapshot`, `funding_offer_snapshot`, `funding_credit_snapshot`, `funding_loan_snapshot`) with even one unreadable item is **not emitted at all** (ERROR): a snapshot is the account's complete state, and a partial one would make an existing order, offer, credit, loan, position or wallet look absent. A listener that waits for a snapshot should therefore time out rather than assume the account is empty; the `*-new`/`*-update`/`*-close` events keep arriving.
+
 ## Authenticating in your account
 
 To authenticate in your account, you must provide a valid API-KEY and API-SECRET:
