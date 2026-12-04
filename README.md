@@ -350,6 +350,13 @@ The debounce matters: `checksum-mismatch` fires on every checksum that disagrees
 - **Standalone:** `bfxapi.websocket.ManagedOrderBook(symbol, prec)` can be fed by hand (`snapshot(entries)`, `update(entry)`, `verify(cs)` returns `None` or a `ChecksumMismatch`). Entries may hold wire text (`str`); they are ordered by their numeric value and hashed as written.
 - **Limits:** **funding books (`f...`, any precision) are not managed**: a WARNING says so once per subscription, no `checksum-mismatch` fires for them, and `ManagedOrderBook("fUSD")` raises `ValueError`. Bitfinex does not document the funding checksum layout, and the one inferred from live frames (`rate:amount`, levels keyed by rate and period) failed review against more live data. On `P4` books, a bid and an ask at the same rate and period collapse into one level (0/9 and 0/15 checksums matched). Levels at an equal rate that an update inserts land in an order the book cannot predict (12 of 13 such checksums mismatched). Only snapshot-only ties had matched. `resubscribe` keeps the `sub_id`, and `t_book_snapshot` fires once per `sub_id`, so a resync rebuilds the managed book but does not re-emit the snapshot event.
 
+## Positions: `None` means "not recalculated yet"
+
+A `Position` (REST `get_positions`, WS `position_snapshot`/`position_new`/`position_update`/`position_close`) may carry `pl`, `pl_perc`, `price_liq` and `leverage` as `None`. \
+Bitfinex sends them `null` while it has not recalculated them, typically on the update right after a fill ([ws-auth-positions](https://docs.bitfinex.com/reference/ws-auth-positions): PRICE_LIQ is "'null' if the value is not updated yet"; PL, PL_PERC and LEVERAGE arrive `null` the same way). \
+The client keeps `None` in every decoding mode (default, `decimal_mode`, `lossless_financial_decode`). \
+**Never read it as 0**: doing so erases the position's P/L for that update and can trip false risk breaches. Carry the last known value forward, or send `calc` with `position_<SYMBOL>` to get a recalculated update.
+
 ## REST `limit` maxima
 
 A REST reader that takes `limit` lowers a value above the maximum its docs page states (e.g. 2500 for `get_ledgers`, 10000 for `get_t_trades`) to that maximum. \
