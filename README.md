@@ -53,6 +53,28 @@ if notification.status == "ERROR":
 
 On the WebSocket, the `*-req-notification` events (`on-req-notification`, `fon-req-notification`, ...) are typed `Notification[Order | None]` / `Notification[FundingOffer | None]`: `notification.data` is `None` whenever Bitfinex sends no readable DATA (typically an `ERROR`), so read `status` and `text` before `data` (see [Creating a new order](#creating-a-new-order)).
 
+Any other account frame that does not fit its layout is skipped and logged on the `bfxapi.websocket._handlers.auth_events_handler` logger (event name, layout, frame length and cause, such as `short` or an exception class name, never its contents), and the socket keeps running. A record event (`order_new`, `funding_offer_update`, `wallet_update`, `base_margin_info`, ...) with an unreadable record is not emitted (WARNING). A snapshot (`order_snapshot`, `position_snapshot`, `wallet_snapshot`, `funding_offer_snapshot`, `funding_credit_snapshot`, `funding_loan_snapshot`) that is not a list, or has even one unreadable item, is **not emitted at all** (ERROR): a snapshot is the account's complete state, and a partial one would make an existing order, offer, credit, loan, position or wallet look absent. The `*-new`/`*-update`/`*-close` events keep arriving, but Bitfinex sends each snapshot once per connection: the dropped one is **not re-sent until the connection is re-established**, and the client reconnects only when the connection itself drops, never because a snapshot was dropped. So the client emits `snapshot-dropped` instead, with a `SnapshotDropped` that carries no account data: `snapshot` (`"fos"`), `event` (`"funding_offer_snapshot"`), `items` and `skipped` (both `None` when the stream was not a list). Resync from it, for example through the REST equivalent:
+
+```python
+import asyncio
+
+from bfxapi.websocket import SnapshotDropped
+
+@bfx.wss.on("snapshot-dropped")
+async def on_snapshot_dropped(dropped: SnapshotDropped):
+    if dropped.snapshot == "fos":
+        # The REST client is blocking: keep it off the event loop.
+        offers = await asyncio.to_thread(bfx.rest.auth.get_funding_offers)
+        # `offers` was read before any `funding_offer_new/update/cancel` that arrives
+        # during the fetch: buffer those events and re-apply them on top of `offers`,
+        # or the older REST state overwrites the newer one. Reconnecting avoids the race.
+        ...  # replace the bot's offer state with `offers`
+    elif dropped.snapshot == "fcs":
+        credits = await asyncio.to_thread(bfx.rest.auth.get_funding_credits)
+        ...
+    # or close and start the socket again to get every snapshot afresh.
+```
+
 ## Authenticating in your account
 
 To authenticate in your account, you must provide a valid API-KEY and API-SECRET:

@@ -4,9 +4,35 @@ Notification frames whose DATA cannot be typed are emitted with
 ``data=None`` and logged through this module's standard-library logger,
 ``bfxapi.websocket._handlers.auth_events_handler`` (configure it through the
 root logging hierarchy), not through the client's own ``logger`` argument.
+
+Every other account frame that does not fit its layout is skipped, never
+typed half-way, and never ends the receive loop:
+
+* an event carrying one record (``on``, ``fon``, ``wu``, ``bu``, ``miu``,
+  ...) whose record is short, null, a dict or a string: WARNING, nothing
+  emitted for that frame;
+* a snapshot (``os``, ``ps``, ``ws``, ``fos``, ``fcs``, ``fls``) that is
+  not a list or has one or more unreadable items: ERROR, the whole snapshot
+  is dropped, and a ``snapshot-dropped`` event carries a `SnapshotDropped`
+  (which snapshot, how many items, how many unreadable; never the data). A
+  snapshot is read as the complete state of the account; emitting only its
+  readable items would tell a bot that an order, offer, credit, loan,
+  position or wallet does not exist when it does. Later ``*n``/``*u``/``*c``
+  events still arrive, but Bitfinex sends each snapshot once per
+  connection: the dropped one is **not** re-sent until the connection is
+  re-established, and the client reconnects only when the connection itself
+  drops, never because a snapshot was dropped. A consumer that needs the
+  state listens for ``snapshot-dropped`` and resyncs (the REST equivalent,
+  or a reconnect of its own);
+* any other stream that is not a list at all: WARNING, skipped.
+
+Log lines name the event, the expected layout, the frame's type and length
+and the cause (``short``, ``not a list`` or an exception class name), never
+its contents.
 """
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from pyee.base import EventEmitter
@@ -16,6 +42,22 @@ from bfxapi.types.labeler import _Serializer, decimal_mode_scope
 from bfxapi.types.notification import Notification, _Notification
 
 _LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SnapshotDropped:
+    """Payload of the ``snapshot-dropped`` event: no account data at all.
+
+    ``snapshot`` is the Bitfinex abbreviation (``"fos"``), ``event`` the
+    event that was not emitted (``"funding_offer_snapshot"``). ``items`` and
+    ``skipped`` count the snapshot's items and the unreadable ones; both are
+    None when the snapshot stream was not a list.
+    """
+
+    snapshot: str
+    event: str
+    items: int | None
+    skipped: int | None
 
 
 class AuthEventsHandler:
@@ -84,29 +126,166 @@ class AuthEventsHandler:
         if abbrevation == "n":
             self.__notification(stream)
         elif abbrevation == "miu":
-            if stream[0] == "base":
-                self.__event_emitter.emit(
-                    "base_margin_info",
-                    serializers.BaseMarginInfo.parse(*stream),
-                )
-            elif stream[0] == "sym":
-                self.__event_emitter.emit(
-                    "symbol_margin_info",
-                    serializers.SymbolMarginInfo.parse(*stream),
-                )
+            self.__margin_info(stream)
         else:
             serializer = AuthEventsHandler.__SERIALIZERS.get(abbrevation)
             if serializer is not None:
                 event = AuthEventsHandler.__ABBREVIATIONS[abbrevation]
 
-                if all(isinstance(sub_stream, list) for sub_stream in stream):
-                    data: Any = [
-                        serializer.parse(*sub_stream) for sub_stream in stream
-                    ]
-                else:
-                    data = serializer.parse(*stream)
+                if not isinstance(stream, list):
+                    if abbrevation in _SNAPSHOTS:
+                        self.__drop_snapshot(
+                            abbrevation,
+                            event,
+                            serializer,
+                            None,
+                            None,
+                            _NOT_A_LIST,
+                        )
+                    else:
+                        _warn_skipped(event, serializer, stream, _NOT_A_LIST)
 
-                self.__event_emitter.emit(event, data)
+                    return
+
+                if _is_item_list(abbrevation, serializer, stream):
+                    self.__items(abbrevation, event, serializer, stream)
+                else:
+                    record, cause = _parse(serializer, stream)
+
+                    if cause is not None:
+                        if abbrevation in _SNAPSHOTS:
+                            # An unwrapped record that fits yet cannot be
+                            # typed: the snapshot is lost all the same.
+                            self.__drop_snapshot(
+                                abbrevation, event, serializer, 1, 1, cause
+                            )
+                        else:
+                            _warn_skipped(event, serializer, stream, cause)
+
+                        return
+
+                    # Emitted outside the parse guard: a listener's own
+                    # exception is never mistaken for a malformed frame.
+                    self.__event_emitter.emit(event, record)
+
+    def __items(
+        self,
+        abbrevation: str,
+        event: str,
+        serializer: _Serializer[Any],
+        stream: list[Any],
+    ) -> None:
+        """A list of records: a snapshot, or (rarely) a batched event."""
+        parsed = [_parse(serializer, item) for item in stream]
+        records = [record for record, cause in parsed if cause is None]
+        causes = ", ".join(
+            sorted({cause for _, cause in parsed if cause is not None})
+        )
+        skipped = len(parsed) - len(records)
+
+        if skipped == 0:
+            # The well-formed path, unchanged (an empty snapshot included).
+            self.__event_emitter.emit(event, records)
+
+            return
+
+        if abbrevation in _SNAPSHOTS:
+            # A snapshot is the account's complete state: a partial one would
+            # make a present order/offer/credit/loan/position/wallet look
+            # absent. Dropped whole, loudly.
+            self.__drop_snapshot(
+                abbrevation, event, serializer, len(parsed), skipped, causes
+            )
+
+            return
+
+        _LOGGER.warning(
+            "%s: %d of %d items do not match the %s layout; skipped "
+            "(cause: %s).",
+            event,
+            skipped,
+            len(parsed),
+            serializer.name,
+            causes,
+        )
+
+        if records:
+            self.__event_emitter.emit(event, records)
+
+    def __drop_snapshot(
+        self,
+        abbrevation: str,
+        event: str,
+        serializer: _Serializer[Any],
+        items: int | None,
+        skipped: int | None,
+        cause: str,
+    ) -> None:
+        """Log a dropped snapshot and tell listeners, without its data.
+
+        Bitfinex sends a snapshot once per connection, so this one is gone
+        until the connection is re-established: `snapshot-dropped` lets the
+        consumer resync instead of trusting a state it never received.
+        """
+        if items is None:
+            _LOGGER.error(
+                "%s: snapshot is not a list of %s items; dropped (cause: %s).",
+                event,
+                serializer.name,
+                cause,
+            )
+        else:
+            _LOGGER.error(
+                "%s: %d of %d items do not match the %s layout; snapshot "
+                "dropped, not emitted partially (cause: %s).",
+                event,
+                skipped,
+                items,
+                serializer.name,
+                cause,
+            )
+
+        self.__event_emitter.emit(
+            "snapshot-dropped",
+            SnapshotDropped(
+                snapshot=abbrevation, event=event, items=items, skipped=skipped
+            ),
+        )
+
+    def __margin_info(self, stream: Any) -> None:
+        kind = (
+            stream[0] if isinstance(stream, list) and len(stream) > 0 else None
+        )
+
+        serializer: _Serializer[Any]
+
+        if kind == "base":
+            event, serializer = "base_margin_info", serializers.BaseMarginInfo
+        elif kind == "sym":
+            event, serializer = (
+                "symbol_margin_info",
+                serializers.SymbolMarginInfo,
+            )
+        elif isinstance(stream, list) and len(stream) > 0:
+            # Another margin-info kind: ignored, as it always was.
+            return
+        else:
+            _LOGGER.warning(
+                "margin_info: unreadable frame skipped (%s, length %s).",
+                type(stream).__name__,
+                _length(stream),
+            )
+
+            return
+
+        record, cause = _parse(serializer, stream)
+
+        if cause is not None:
+            _warn_skipped(event, serializer, stream, cause)
+
+            return
+
+        self.__event_emitter.emit(event, record)
 
     def __notification(self, stream: Any) -> None:
         kind = (
@@ -223,7 +402,115 @@ def _fits(data: Any, serializer: _Serializer[Any]) -> bool:
     if len(data) == 1 and isinstance(data[0], list):
         data = data[0]
 
-    return len(data) >= serializer.required_length
+    return _field_count(data, serializer) >= serializer.required_length
+
+
+# Events whose stream is the account's complete state for that kind.
+_SNAPSHOTS = frozenset({"os", "ps", "ws", "fos", "fcs", "fls"})
+
+# What a list of the right length can still raise while it is typed (a
+# field of the wrong kind, a flat serializer's deeply nested payload).
+_PARSE_ERRORS = (
+    TypeError,
+    AssertionError,
+    IndexError,
+    KeyError,
+    RecursionError,
+)
+
+
+def _field_count(values: list[Any], serializer: _Serializer[Any]) -> int:
+    """How many fields `serializer` will label in `values`.
+
+    A flat serializer splices nested lists in before labelling, so its
+    `required_length` counts the leaves, not the top-level items. Counted
+    without recursion: a hostile nesting depth cannot raise here.
+    """
+    if not serializer.flat:
+        return len(values)
+
+    count, pending = 0, [values]
+
+    while pending:
+        for value in pending.pop():
+            if isinstance(value, list):
+                pending.append(value)
+            else:
+                count += 1
+
+    return count
+
+
+_NOT_A_LIST = "not a list"
+_SHORT = "short"
+
+
+def _parse(
+    serializer: _Serializer[Any], values: Any
+) -> tuple[Any | None, str | None]:
+    """`(record, None)`, or `(None, cause)` if `values` is not a record.
+
+    The shape check turns away what used to raise (null, short, a dict, a
+    string split into characters); the narrow except is the backstop for a
+    list of the right length whose fields still do not parse. The cause is
+    `short`, `not a list` or the exception's class name: never its message,
+    which could quote a field.
+    """
+    if not isinstance(values, list):
+        return None, _NOT_A_LIST
+
+    if _field_count(values, serializer) < serializer.required_length:
+        return None, _SHORT
+
+    try:
+        return serializer.parse(*values), None
+    except _PARSE_ERRORS as error:
+        return None, type(error).__name__
+
+
+def _is_item_list(
+    abbrevation: str, serializer: _Serializer[Any], stream: list[Any]
+) -> bool:
+    """Whether `stream` is a list of records rather than one record.
+
+    A list of lists (an empty one included) always was. A snapshot is read
+    as one too unless it is a single unwrapped record that fits, as the old
+    shape test typed it: `[[order], None]` is then a snapshot with one bad
+    item, not a malformed Order.
+
+    An unwrapped record that itself holds a list field, sent on a snapshot
+    event, is therefore read as a snapshot whose items are that record's
+    fields, and is dropped (`snapshot-dropped`). Bitfinex never sends an
+    unwrapped snapshot, so this only ever meets a malformed frame.
+    """
+    if all(isinstance(item, list) for item in stream):
+        return True
+
+    if abbrevation not in _SNAPSHOTS:
+        return False
+
+    if any(isinstance(item, list) for item in stream):
+        return True
+
+    return _field_count(stream, serializer) < serializer.required_length
+
+
+def _length(stream: Any) -> int | str:
+    return len(stream) if isinstance(stream, list) else "n/a"
+
+
+def _warn_skipped(
+    event: str, serializer: _Serializer[Any], stream: Any, cause: str
+) -> None:
+    _LOGGER.warning(
+        "%s: frame does not match the %s layout; skipped (%s, length %s, "
+        "cause: %s).",
+        event,
+        serializer.name,
+        type(stream).__name__,
+        _length(stream),
+        cause,
+    )
 
 
 def _is_empty_data(data: Any) -> bool:

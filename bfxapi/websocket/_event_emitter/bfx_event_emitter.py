@@ -91,6 +91,11 @@ _COMMON = [
     "oc-req-notification",
     "fon-req-notification",
     "foc-req-notification",
+    # An account snapshot (os/ps/ws/fos/fcs/fls) arrived unreadable and was
+    # dropped whole: the listener gets a SnapshotDropped (no account data)
+    # and should resync, since Bitfinex will not re-send it on this
+    # connection.
+    "snapshot-dropped",
 ]
 
 
