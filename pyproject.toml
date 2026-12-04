@@ -23,8 +23,8 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "pyee~=13.0",
-    "websockets~=16.0",
+    "pyee~=16.1",
+    "websockets~=17.4",
     "requests>=2.33.0",
 ]
 
