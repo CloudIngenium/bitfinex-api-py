@@ -523,6 +523,36 @@ class TestMatching:
         assert (await asyncio.wait_for(first, 2)).data.id == 100
         assert (await asyncio.wait_for(second, 2)).data.id == 200
 
+    async def test_confirmed_update_with_meta_sends_it_and_settles(
+        self, running
+    ):
+        """G46: meta rides the ``ou`` frame and does not disturb the
+        confirmation; an update without meta leaves the key out."""
+        client, sockets = await running()
+
+        with_meta = asyncio.create_task(
+            client.inputs.update_order(
+                300, price="1", meta={"make_visible": 1}, confirm=True
+            )
+        )
+        without_meta = asyncio.create_task(
+            client.inputs.update_order(301, price="2", confirm=True)
+        )
+        events = await _sent(sockets[0], 3)
+
+        frames = [e for e in events if isinstance(e, list)]
+        assert [f[1] for f in frames] == ["ou", "ou"]
+        assert frames[0][3]["meta"] == {"make_visible": 1}
+        assert frames[0][3]["id"] == 300
+        assert "meta" not in frames[1][3]
+
+        sockets[0].deliver(_n("ou-req", _order(300, None, _now_ms())))
+        sockets[0].deliver(_n("ou-req", _order(301, None, _now_ms())))
+
+        assert (await asyncio.wait_for(with_meta, 2)).data.id == 300
+        assert (await asyncio.wait_for(without_meta, 2)).data.id == 301
+        assert _pending(client) == 0
+
     async def test_unmatched_notifications_are_ignored(self, running):
         client, sockets = await running()
 

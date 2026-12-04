@@ -308,16 +308,34 @@ class Order(_Type):
 
 @dataclass
 class Position(_Type):
+    """One margin or derivatives position (REST ``auth/r/positions``,
+    WS ``ps``/``pn``/``pu``/``pc``).
+
+    ``pl``, ``pl_perc``, ``price_liq`` and ``leverage`` are None while
+    Bitfinex has not recalculated them, typically on the update right
+    after a fill (the docs name PRICE_LIQ ``null`` "if the value is not
+    updated yet"; PL, PL_PERC and LEVERAGE arrive ``null`` the same way).
+    None means "unknown", never zero: carry the last known value forward,
+    or request a ``calc`` (``position_<SYMBOL>``), before any P/L or risk
+    arithmetic. Reading None as 0 erases the position's P/L.
+    ``leverage`` is documented for derivative positions only: on a margin
+    position it may stay None on every update.
+    """
+
     symbol: str
     status: str
     amount: float
     base_price: float
     margin_funding: float
     margin_funding_type: int
-    pl: float
-    pl_perc: float
-    price_liq: float
-    leverage: float
+    #: None until recalculated (see the class docstring).
+    pl: float | None
+    #: None until recalculated (see the class docstring).
+    pl_perc: float | None
+    #: None until recalculated (see the class docstring).
+    price_liq: float | None
+    #: None until recalculated (see the class docstring).
+    leverage: float | None
     position_id: int
     mts_create: int
     mts_update: int
