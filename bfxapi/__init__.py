@@ -2,6 +2,7 @@ from ._client import PUB_REST_HOST, PUB_WSS_HOST, REST_HOST, WSS_HOST, Client
 from .rest import (
     DEFAULT_REFUSED_WRITES,
     AuthenticationError,
+    EmptyLastReplyError,
     NotFoundError,
     RefusedWriteError,
     RefusedWrites,
@@ -16,6 +17,7 @@ __all__ = [
     "WSS_HOST",
     "AuthenticationError",
     "Client",
+    "EmptyLastReplyError",
     "NotFoundError",
     "RefusedWriteError",
     "RefusedWrites",
