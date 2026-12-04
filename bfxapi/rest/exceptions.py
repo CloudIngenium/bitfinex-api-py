@@ -445,3 +445,13 @@ class IgnoredLastParamWarning(DeprecationWarning):
     version. Use the matching ``*_hist`` reader for a range. Filter it with
     the ``warnings`` module.
     """
+
+
+class EmptyCalcReplyWarning(UserWarning):
+    """A ``calc/*`` reader got Bitfinex's HTTP 200 "nothing" answer:
+    ``calc/trade/avg`` filled nothing (``[0, 0]``: an unknown symbol, or an
+    empty book) or ``calc/fx`` has no rate (``[null]``: an unknown or
+    lowercase code). The value is still returned; it is not usable. Filter
+    it with the ``warnings`` module (a bot polling a thin funding book may
+    expect it).
+    """

@@ -9,6 +9,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from bfxapi.rest._interfaces.rest_public_endpoints import RestPublicEndpoints
+from bfxapi.rest.exceptions import EmptyCalcReplyWarning
+
+
+def test_warning_is_a_user_warning():
+    assert issubclass(EmptyCalcReplyWarning, UserWarning)
 
 
 def _endpoints(reply):
@@ -30,7 +35,7 @@ def _funding(ep):
 def test_nothing_filled_warns_at_caller(call):
     ep = _endpoints([0, 0])
     with pytest.warns(
-        UserWarning, match="filled nothing for '(tNOPEXX|fNOPE)'"
+        EmptyCalcReplyWarning, match="filled nothing for '(tNOPEXX|fNOPE)'"
     ) as rec:
         result = call(ep)
     assert result.amount == 0
@@ -50,14 +55,14 @@ def test_filled_reply_is_silent(call, reply):
 
 def test_nothing_filled_warns_with_decimal_zero():
     ep = _endpoints([Decimal("0"), Decimal("0")])
-    with pytest.warns(UserWarning, match="filled nothing"):
+    with pytest.warns(EmptyCalcReplyWarning, match="filled nothing"):
         _trading(ep)
 
 
 def test_fx_null_rate_warns_and_names_the_pair():
     ep = _endpoints([None])
     with pytest.warns(
-        UserWarning, match=r"'btc' -> 'usd'.*case-sensitive"
+        EmptyCalcReplyWarning, match=r"'btc' -> 'usd'.*case-sensitive"
     ) as rec:
         result = ep.get_fx_rate("btc", "usd")
     assert result.current_rate is None

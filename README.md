@@ -376,6 +376,12 @@ The first time this happens for a method, the client issues a `bfxapi.rest.excep
 A value that is not a finite number is sent unchanged. \
 Since the client sends the documented maximum, a pagination loop that stops on a short page must compare the returned length against that maximum (or against `min(limit, maximum)`), not against the `limit` it asked for.
 
+## REST `calc` readers: the "nothing" answer
+
+Bitfinex answers `calc/trade/avg` with `[0, 0]` for an unknown symbol or an empty book, and `calc/fx` with `[null]` for an unknown or lowercase currency code, both with HTTP 200 and no error. \
+`get_trading_market_average_price`, `get_funding_market_average_price` and `get_fx_rate` still return that value, and issue a `bfxapi.rest.exceptions.EmptyCalcReplyWarning`; filter it with the `warnings` module. \
+Check `amount` (what the book can fill, which can be less than asked) before using an average, and `current_rate` for `None`.
+
 ## Travel Rule: choosing the receiving VASP
 
 `bfx.rest.public.get_vasps()` (public `GET /v2/ext/vasps`) lists the virtual asset service providers Bitfinex knows, as `Vasp(id, name)`. \

@@ -6,6 +6,7 @@ from bfxapi._utils.json_encoder import _NonFiniteNumber, _plain_decimal
 from bfxapi.rest._interface import Interface
 from bfxapi.rest._limits import _PACKAGE_DIR, clamp_limit
 from bfxapi.rest.exceptions import (
+    EmptyCalcReplyWarning,
     EmptyLastReplyError,
     IgnoredLastParamWarning,
     NonFiniteNumberError,
@@ -124,14 +125,13 @@ def _warn_nothing_filled(symbol: str, filled: Any) -> None:
 
     Bitfinex answers ``[0, 0]`` with HTTP 200 for an unknown symbol
     (checked 2026-12-04 with ``tNOPEXX`` and ``fNOPE``) or a book with
-    nothing to fill; the average 0 it carries is not a price.
+    nothing to fill; the average it carries is not usable.
     """
     if filled == 0:
         warnings.warn(
             f"calc/trade/avg: Bitfinex filled nothing for {symbol!r} (an "
-            f"unknown symbol, or an empty book); the average 0 is not a "
-            f"price",
-            UserWarning,
+            f"unknown symbol, or an empty book); the average is not usable",
+            EmptyCalcReplyWarning,
             stacklevel=2,
             skip_file_prefixes=(_PACKAGE_DIR,),
         )
@@ -599,8 +599,8 @@ class RestPublicEndpoints(Interface):
 
         ``amount`` in the result is the part the book can fill, which can be
         less than asked. Bitfinex answers ``[0, 0]`` (HTTP 200) for an
-        unknown symbol or an empty book; that warns (`UserWarning`), and
-        ``price_avg`` 0 is then not a price.
+        unknown symbol or an empty book; that warns
+        (`EmptyCalcReplyWarning`), and ``price_avg`` is then not a price.
         """
         # The docs send these as query-string params, and name the price
         # cap `rate_limit` for trading pairs too.
@@ -625,7 +625,8 @@ class RestPublicEndpoints(Interface):
     ) -> FundingMarketAveragePrice:
         """Average rate for a funding order of ``amount``; as
         :meth:`get_trading_market_average_price`, a ``[0, 0]`` answer
-        (unknown currency or empty book) warns."""
+        (unknown currency or empty book) warns (`EmptyCalcReplyWarning`) and
+        ``rate_avg`` is then not a rate."""
         result = serializers.FundingMarketAveragePrice.parse(
             *self._m.post(
                 "calc/trade/avg",
@@ -645,8 +646,8 @@ class RestPublicEndpoints(Interface):
 
         Currency codes are case-sensitive (``"BTC"``, not ``"btc"``).
         Bitfinex answers ``[null]`` (HTTP 200) for an unknown or
-        lowercase code; that warns (`UserWarning`) and ``current_rate`` is
-        ``None``.
+        lowercase code; that warns (`EmptyCalcReplyWarning`) and
+        ``current_rate`` is ``None``, although it is typed ``float``.
         """
         result = serializers.FxRate.parse(
             *self._m.post("calc/fx", body={"ccy1": ccy1, "ccy2": ccy2})
@@ -656,7 +657,7 @@ class RestPublicEndpoints(Interface):
                 f"calc/fx: Bitfinex returned no rate for {ccy1!r} -> "
                 f"{ccy2!r} (an unknown currency, or a lowercase code: codes "
                 f"are case-sensitive); current_rate is None",
-                UserWarning,
+                EmptyCalcReplyWarning,
                 stacklevel=2,
                 skip_file_prefixes=(_PACKAGE_DIR,),
             )
