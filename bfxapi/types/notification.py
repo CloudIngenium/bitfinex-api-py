@@ -15,7 +15,8 @@ class Notification(_Type, Generic[T]):
     code: int | None
     status: str
     #: None when Bitfinex sends no text, as on many SUCCESS notifications
-    #: (docs: rest-auth-position-claim example, TEXT ``null``).
+    #: (docs: rest-auth-position-claim ``pm-req`` and
+    #: rest-auth-cancel-funding-offer ``foc-req`` examples, TEXT ``null``).
     text: str | None
 
 
