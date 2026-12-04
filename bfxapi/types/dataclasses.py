@@ -337,11 +337,14 @@ class Position(_Type):
     #: None until recalculated (see the class docstring).
     leverage: float | None
     position_id: int
-    mts_create: int
-    mts_update: int
+    #: None on a ``ps`` snapshot row (the docs' own ``ps``/``pu`` examples).
+    mts_create: int | None
+    #: None on a ``ps`` snapshot row (the docs' own ``ps``/``pu`` examples).
+    mts_update: int | None
     type: int
     collateral: float
-    collateral_min: float
+    #: None on a ``ps`` snapshot row (the docs' ``ps`` example).
+    collateral_min: float | None
     meta: dict[str, Any]
 
 
@@ -600,9 +603,13 @@ class PositionClaim(_Type):
     mts_create: int
     mts_update: int
     pos_type: int
-    collateral: str
-    min_collateral: str
-    meta: dict[str, Any]
+    #: A number on the wire (the docs' example sends ``0``), not a string.
+    collateral: float
+    #: None in the docs' rest-auth-position-claim example.
+    min_collateral: float | None
+    #: The docs type it "JSON str" and the claim example sends a JSON
+    #: string; it is passed through as sent, never parsed.
+    meta: dict[str, Any] | str
 
 
 @dataclass
@@ -665,9 +672,11 @@ class PositionAudit(_Type):
     position_id: int
     mts_create: int
     mts_update: int
-    type: int
+    #: None in the docs' rest-auth-positions-audit example.
+    type: int | None
     collateral: float
-    collateral_min: float
+    #: None in the docs' rest-auth-positions-audit example.
+    collateral_min: float | None
     meta: dict[str, Any]
 
 
