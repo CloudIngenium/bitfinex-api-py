@@ -1,12 +1,16 @@
 from asyncio import AbstractEventLoop
 from collections import defaultdict
 from collections.abc import Callable
-from typing import Any, overload
+from typing import Any, TypeVar, overload
 
-from pyee import Handler
 from pyee.asyncio import AsyncIOEventEmitter
 
 from bfxapi.websocket.exceptions import UnknownEventError
+
+# A listener, typed so `on` hands back exactly what it was given. pyee 16.1
+# stopped exporting its own `Handler` (it is now a per-method type parameter),
+# so the library owns this one, with the bound pyee's had.
+Handler = TypeVar("Handler", bound=Callable[..., Any])
 
 _ONCE_PER_CONNECTION = [
     "open",

@@ -133,6 +133,10 @@ class BfxWebSocketBucket(Connection):
                         # channel): end this socket as a restart, so the
                         # client reconnects it and __recover_state
                         # resubscribes everything on a fresh connection.
+                        # Closed with 1000 first: websockets 17.2+ would
+                        # send 1011 (internal error) for the exception.
+                        await websocket.close()
+
                         raise ConnectionClosedError(
                             rcvd=Close(_SERVICE_RESTART, reason), sent=None
                         )
