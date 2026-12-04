@@ -214,6 +214,10 @@ class _Serializer(Generic[T]):
 
         self.__optional_tail = optional_tail
 
+        # The fewest fields a payload may carry and still parse: every label
+        # but the optional tail (a flat serializer counts after flattening).
+        self.required_length = len(labels) - optional_tail
+
         # Labels that share a MONETARY_FIELDS name but are not money in this
         # payload (e.g. a user setting's "value"): kept as received.
         if isinstance(raw_fields, str):
