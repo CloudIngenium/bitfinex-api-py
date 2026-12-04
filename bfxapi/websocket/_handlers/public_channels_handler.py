@@ -5,7 +5,7 @@ from pyee.base import EventEmitter
 
 from bfxapi.types import serializers
 from bfxapi.types.labeler import decimal_mode_scope
-from bfxapi.websocket.order_book import ManagedOrderBook
+from bfxapi.websocket.order_book import ChecksumMismatch, ManagedOrderBook
 from bfxapi.websocket.subscriptions import (
     Book,
     Candles,
@@ -52,10 +52,12 @@ class PublicChannelsHandler:
         """Drop the managed books of `sub_ids` (all of them with None)."""
         if sub_ids is None:
             self.__order_books.clear()
+            self.__unmanaged.clear()
             return
 
         for sub_id in sub_ids:
             self.__order_books.pop(sub_id, None)
+            self.__unmanaged.discard(sub_id)
 
     def handle(self, subscription: Subscription, stream: list[Any]) -> None:
         # Parse under the owning client's decimal mode, not a global one.
@@ -69,7 +71,7 @@ class PublicChannelsHandler:
             self.__trades_channel_handler(subscription, stream)
         elif subscription["channel"] == "book":
             if self.__manage_order_books:
-                self.__manage_order_book(subscription, stream)
+                self.__guarded_manage_order_book(subscription, stream)
 
             if stream[0] == _CHECKSUM:
                 self.__checksum_handler(subscription, stream[1])
@@ -265,6 +267,35 @@ class PublicChannelsHandler:
                     serializers.Liquidation.parse(*entry),
                 )
             return
+
+    def __guarded_manage_order_book(
+        self, subscription: Book, stream: list[Any]
+    ) -> None:
+        """Book keeping never breaks the frame's normal events.
+
+        A failure (an entry the book cannot read, say) is logged with its
+        traceback, the book is dropped until its next snapshot (an unknown
+        state is never verified), and ``checksum-mismatch`` fires with
+        ``reason="book-error"`` so the consumer resyncs. The caller then
+        goes on to the frame's usual events either way.
+        """
+        try:
+            self.__manage_order_book(subscription, stream)
+        except Exception:
+            sub_id, symbol = subscription["sub_id"], subscription["symbol"]
+
+            _LOGGER.exception(
+                f"Managed order book {sub_id!r} ({symbol}) failed on a frame: "
+                "dropped until its next snapshot; resubscribe to resync."
+            )
+
+            self.__order_books.pop(sub_id, None)
+
+            self.__event_emitter.emit(
+                "checksum-mismatch",
+                subscription,
+                ChecksumMismatch(symbol, None, None, reason="book-error"),
+            )
 
     def __manage_order_book(
         self, subscription: Book, stream: list[Any]

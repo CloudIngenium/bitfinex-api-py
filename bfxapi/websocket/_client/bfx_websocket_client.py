@@ -153,8 +153,9 @@ class BfxWebSocketClient(Connection):
     ) -> None:
         """
         Args:
-            manage_order_books: Keep a local copy of every book
-                subscription (trading P0-P4 and R0, funding P0-P4) and check
+            manage_order_books: Keep a local copy of every trading book
+                subscription (P0-P4 and R0; funding books are not managed,
+                a WARNING says so once per subscription) and check
                 it against each checksum Bitfinex sends. A mismatch emits
                 ``checksum-mismatch`` with the subscription and a
                 `ChecksumMismatch` (symbol, expected, computed); resync with

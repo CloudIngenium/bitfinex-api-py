@@ -322,22 +322,33 @@ bfx = Client(api_key=API_KEY, api_secret=API_SECRET, packet_watchdog_delay=60)
 
 ### Managed order books and checksums
 
-The client always asks Bitfinex for book checksums (`conf` flag `131072`, `OB_CHECKSUM`) and passes each one on as the `checksum` event. With `manage_order_books=True` (on `Client` or `BfxWebSocketClient`; off by default, and then nothing changes) it also keeps every book subscription locally and checks it against each checksum:
+The client always asks Bitfinex for book checksums (`conf` flag `131072`, `OB_CHECKSUM`) and passes each one on as the `checksum` event. With `manage_order_books=True` (on `Client` or `BfxWebSocketClient`; off by default, and then nothing changes) it also keeps every **trading** book subscription locally and checks it against each checksum:
 ```python
+import time
+
 bfx = Client(manage_order_books=True)
+
+RESYNC_EVERY = 30.0  # seconds: at most one resync per subscription
+last_resync: dict[str, float] = {}
 
 @bfx.wss.on("checksum-mismatch")
 async def on_checksum_mismatch(subscription, mismatch):
-    # mismatch: ChecksumMismatch(symbol, expected, computed), no book data
-    await bfx.wss.resubscribe(subscription["sub_id"])
+    # mismatch: ChecksumMismatch(symbol, expected, computed, reason), no book data
+    sub_id, now = subscription["sub_id"], time.monotonic()
+    if now - last_resync.get(sub_id, float("-inf")) < RESYNC_EVERY:
+        return  # a resync is already under way, or the book keeps diverging
+    last_resync[sub_id] = now
+    await bfx.wss.resubscribe(sub_id)
 
 book = bfx.wss.get_order_book(sub_id)  # a copy: .bids(), .asks(), .checksum()
 ```
-- **Books:** trading books (`P0`-`P4` and raw `R0`) and funding books (`P0`-`P4`). Deletions: a level with `count == 0` (trading and funding), a raw order with `price == 0`. Each snapshot replaces the book, so `resubscribe` (or a reconnection) resyncs it.
-- **On a mismatch:** a WARNING is logged and `checksum-mismatch` fires, on every checksum that disagrees, until the consumer resyncs; the `checksum` event is still delivered. The client never resubscribes or reconnects by itself.
-- **Exact numbers:** Bitfinex hashes its numbers as it wrote them (`1e-8`, `0.00000327`, `0.00007000000000000001`), so the book rebuilds that text: the original token with `lossless_financial_decode=True`, else the float written the way Bitfinex writes it. Verified against real frames in every decode mode (`tests/fixtures/ws_book_checksum_2026-12-04`, `docs/evidence/ws-book-checksum-2026-12-04.json`).
-- **Standalone:** `bfxapi.websocket.ManagedOrderBook(symbol, prec)` can be fed by hand (`snapshot(entries)`, `update(entry)`, `verify(cs)` returns `None` or a `ChecksumMismatch`).
-- **Limits:** funding raw books (`fXXX` `R0`) are not managed (Bitfinex documents no checksum for them and none was observed; a WARNING says so once). Bitfinex does not document funding checksums: the layout (`rate:amount`, bids are negative amounts, levels at the same rate in the order Bitfinex sent them) was derived from live frames and matched every one captured. `resubscribe` keeps the `sub_id`, and the `t_book_snapshot`/`f_book_snapshot` events fire once per `sub_id`, so a resync rebuilds the managed book but does not re-emit the snapshot event.
+The debounce matters: `checksum-mismatch` fires on every checksum that disagrees (about every 1–3 s on a busy pair), and the checksums that arrive before the resubscription's snapshot disagree too. A resync on every one would unsubscribe and resubscribe the channel over and over. A book that keeps diverging would also keep the connection churning, so cap it and alert instead.
+- **Books:** trading books, `P0`-`P4` and raw `R0`. Deletions: a level with `count == 0`, a raw order with `price == 0`. Each snapshot replaces the book, so `resubscribe` (or a reconnection) resyncs it.
+- **On a mismatch:** a WARNING is logged and `checksum-mismatch` fires (`reason="checksum"`), on every checksum that disagrees, until the consumer resyncs; the `checksum` event is still delivered. The client never resubscribes or reconnects by itself.
+- **If the book itself fails on a frame** (an entry it cannot read): an ERROR with the traceback is logged, the book is dropped until its next snapshot, and `checksum-mismatch` fires with `reason="book-error"` (`expected` and `computed` are `None`). The frame's usual events are still delivered and the socket stays up.
+- **Exact numbers:** Bitfinex hashes its numbers as it wrote them (`1e-8`, `0.00000327`, `1760711561.6837175`), so the book rebuilds that text: the original token with `lossless_financial_decode=True`, else the float written the way Bitfinex writes it. Verified against real frames in every decode mode (`tests/fixtures/ws_book_checksum_2026-12-04`, `docs/evidence/ws-book-checksum-2026-12-04.json`).
+- **Standalone:** `bfxapi.websocket.ManagedOrderBook(symbol, prec)` can be fed by hand (`snapshot(entries)`, `update(entry)`, `verify(cs)` returns `None` or a `ChecksumMismatch`). Entries may hold wire text (`str`); they are ordered by their numeric value and hashed as written.
+- **Limits:** **funding books (`f...`, any precision) are not managed**: a WARNING says so once per subscription, no `checksum-mismatch` fires for them, and `ManagedOrderBook("fUSD")` raises `ValueError`. Bitfinex does not document the funding checksum layout, and the one inferred from live frames (`rate:amount`, levels keyed by rate and period) failed review against more live data. On `P4` books, a bid and an ask at the same rate and period collapse into one level (0/9 and 0/15 checksums matched). Levels at an equal rate that an update inserts land in an order the book cannot predict (12 of 13 such checksums mismatched). Only snapshot-only ties had matched. `resubscribe` keeps the `sub_id`, and `t_book_snapshot` fires once per `sub_id`, so a resync rebuilds the managed book but does not re-emit the snapshot event.
 
 ## REST `limit` maxima
 

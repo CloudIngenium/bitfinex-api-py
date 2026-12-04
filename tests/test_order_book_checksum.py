@@ -33,7 +33,10 @@ from .conftest import FakeWebSocket
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "ws_book_checksum_2026-12-04"
 
-_FILES = sorted(_FIXTURES.glob("*.ndjson"))
+# Funding fixtures are kept as evidence only: funding books are not managed.
+_TRADING = sorted(_FIXTURES.glob("t*.ndjson"))
+
+_FUNDING = sorted(_FIXTURES.glob("f*.ndjson"))
 
 _HOST = "wss://example.invalid/ws/2"
 
@@ -59,21 +62,19 @@ def _subscription(subscribed: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def test_fixtures_cover_trading_raw_and_funding():
-    names = {path.name for path in _FILES}
+def test_fixtures_cover_trading_and_raw():
+    names = {path.name for path in _TRADING}
     assert {
         "tBTCUSD_P0.ndjson",
+        "tBTCUSD_P2.ndjson",
         "tBTCUSD_R0.ndjson",
         "tPEPE_USD_P0.ndjson",
-        "fUSD_P0.ndjson",
-        "fUSD_P1.ndjson",
-        "fBTC_P0.ndjson",
     } <= names
 
 
 class TestRealFrames:
     @pytest.mark.parametrize("lossless", [False, True], ids=["float", "token"])
-    @pytest.mark.parametrize("path", _FILES, ids=lambda p: p.stem)
+    @pytest.mark.parametrize("path", _TRADING, ids=lambda p: p.stem)
     def test_every_checksum_matches(self, path, lossless):
         subscribed, frames = _frames(path, lossless)
         book = ManagedOrderBook(subscribed["symbol"], subscribed["prec"])
@@ -93,7 +94,7 @@ class TestRealFrames:
         assert checked >= 1
 
     @pytest.mark.parametrize("decimal_mode", [None, True])
-    @pytest.mark.parametrize("path", _FILES, ids=lambda p: p.stem)
+    @pytest.mark.parametrize("path", _TRADING, ids=lambda p: p.stem)
     def test_handler_raises_no_mismatch(self, path, decimal_mode):
         subscribed, frames = _frames(path, lossless=False)
         emitter = MagicMock()
@@ -112,7 +113,7 @@ class TestRealFrames:
 
     @pytest.mark.parametrize("lossless", [False, True], ids=["float", "token"])
     async def test_bucket_replays_wire_text(self, connect, lossless):
-        path = _FIXTURES / "fBTC_P0.ndjson"
+        path = _FIXTURES / "tPEPE_USD_P0.ndjson"
         lines = path.read_text().splitlines()
         emitter = EventEmitter()
         mismatches: list = []
@@ -222,27 +223,34 @@ class TestBookMaintenance:
 
         assert book.bids() == [[11, 100, 1.0]]
 
-    def test_funding_levels_key_on_rate_and_period(self):
-        book = ManagedOrderBook("fUSD")
+    def test_string_tokens_sort_numerically_and_hash_verbatim(self):
+        import zlib
+
+        book = ManagedOrderBook("tBTCUSD")
         book.snapshot(
             [
-                [0.0002, 2, 1, -100.0],
-                [0.0002, 30, 1, -50.0],
-                [0.0001, 2, 1, 70.0],
+                ["9.5", "1", "2.50"],
+                ["10", "1", "1"],
+                ["1e-8", "1", "3"],
+                ["11", "2", "-1.0"],
+                ["100", "1", "-2"],
             ]
         )
+        book.update(["10.0", "0", "1"])  # same level as "10": deleted
 
-        book.update([0.0002, 2, 0, -1])
+        assert [e[0] for e in book.bids()] == ["9.5", "1e-8"]
+        assert [e[0] for e in book.asks()] == ["11", "100"]
+        crc = zlib.crc32(b"9.5:2.50:11:-1.0:1e-8:3:100:-2")
+        assert book.checksum() == (crc - (1 << 32) if crc >= 1 << 31 else crc)
 
-        assert book.bids() == [[0.0002, 30, 1, -50.0]]
-        assert book.asks() == [[0.0001, 2, 1, 70.0]]
+    def test_raw_string_tokens(self):
+        book = ManagedOrderBook("tBTCUSD", "R0")
+        book.snapshot(
+            [["11", "100", "1"], ["10", "100", "2"], ["9", "99", "1"]]
+        )
+        book.update(["9", "0", "1"])
 
-    def test_funding_ties_keep_arrival_order(self):
-        book = ManagedOrderBook("fUSD")
-        book.snapshot([[0.0002, 120, 1, -1.0], [0.0002, 2, 1, -2.0]])
-        book.update([0.0002, 30, 1, -3.0])
-
-        assert [e[1] for e in book.bids()] == [120, 2, 30]
+        assert [e[0] for e in book.bids()] == ["10", "11"]
 
     def test_checksum_is_the_crc_of_the_interleaved_text(self):
         import zlib
@@ -286,7 +294,13 @@ class TestBookMaintenance:
 
     @pytest.mark.parametrize(
         ("symbol", "prec"),
-        [("fUSD", "R0"), ("BTCUSD", "P0"), ("tBTCUSD", "P9")],
+        [
+            ("fUSD", "P0"),
+            ("fUSD", "P4"),
+            ("fUSD", "R0"),
+            ("BTCUSD", "P0"),
+            ("tBTCUSD", "P9"),
+        ],
     )
     def test_unsupported_books_are_refused(self, symbol, prec):
         with pytest.raises(ValueError):
@@ -361,23 +375,107 @@ class TestHandler:
         handler.forget_order_books()
         assert handler.order_book("b") is None
 
-    def test_funding_raw_book_is_left_unmanaged_with_one_warning(self, caplog):
+    @pytest.mark.parametrize("prec", ["P0", "P4", "R0"])
+    def test_funding_book_is_left_unmanaged_with_one_warning(
+        self, caplog, prec
+    ):
         emitter = MagicMock()
         handler = PublicChannelsHandler(emitter, manage_order_books=True)
-        subscription = _book("fUSD", "R0")
+        subscription = _book("fUSD", prec)
+
+        def warnings() -> int:
+            return len(
+                [r for r in caplog.records if "not managed" in r.message]
+            )
 
         with caplog.at_level(logging.WARNING):
-            handler.handle(subscription, [[[1, 2, 0.0001, 10.0]]])
-            handler.handle(subscription, [[[1, 2, 0.0001, 10.0]]])
-            handler.handle(subscription, [[1, 2, 0.0001, 20.0]])
+            handler.handle(subscription, [[[0.0001, 2, 1, 10.0]]])
+            handler.handle(subscription, [[[0.0001, 2, 1, 10.0]]])
+            handler.handle(subscription, [[0.0001, 2, 1, 20.0]])
             handler.handle(subscription, ["cs", 1])
+            assert warnings() == 1
+
+            # Unsubscribed, then subscribed again: warned again.
+            handler.forget_order_books(["abc"])
+            handler.handle(subscription, [[[0.0001, 2, 1, 10.0]]])
+            assert warnings() == 2
 
         assert handler.order_book("abc") is None
-        assert (
-            len([r for r in caplog.records if "not managed" in r.message]) == 1
-        )
+        assert any("does not document" in r.message for r in caplog.records)
         names = [c.args[0] for c in emitter.emit.call_args_list]
         assert "checksum-mismatch" not in names
+        assert names.count("checksum") == 1
+
+    @pytest.mark.parametrize("path", _FUNDING, ids=lambda p: p.stem)
+    def test_funding_fixtures_emit_no_mismatch(self, path):
+        subscribed, frames = _frames(path, lossless=False)
+        emitter = MagicMock()
+        handler = PublicChannelsHandler(emitter, manage_order_books=True)
+
+        for frame in frames:
+            handler.handle(_subscription(subscribed), frame[1:])
+
+        names = [c.args[0] for c in emitter.emit.call_args_list]
+        assert "checksum-mismatch" not in names
+
+    def test_a_failing_book_never_breaks_the_frame_events(
+        self, caplog, monkeypatch
+    ):
+        emitter = MagicMock()
+        handler = PublicChannelsHandler(emitter, manage_order_books=True)
+        subscription = _book()
+        handler.handle(subscription, [[[100.0, 1, 1.0]]])
+
+        def broken(self, entry):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(ManagedOrderBook, "update", broken)
+
+        with caplog.at_level(logging.ERROR):
+            handler.handle(subscription, [[101.0, 1, -1.0]])
+
+        names = [c.args[0] for c in emitter.emit.call_args_list]
+        assert names == [
+            "t_book_snapshot",
+            "checksum-mismatch",
+            "t_book_update",
+        ]
+        mismatch = emitter.emit.call_args_list[1].args[2]
+        assert mismatch == ChecksumMismatch(
+            "tBTCUSD", None, None, reason="book-error"
+        )
+        assert handler.order_book("abc") is None  # dropped, never verified
+        assert any(r.exc_info for r in caplog.records)
+
+        handler.handle(subscription, ["cs", 1])  # no book: not judged
+        assert [c.args[0] for c in emitter.emit.call_args_list][-1] == (
+            "checksum"
+        )
+
+        monkeypatch.undo()
+        handler.handle(subscription, [[[100.0, 1, 1.0]]])  # next snapshot
+        assert handler.order_book("abc") is not None
+
+    async def test_a_failing_book_keeps_the_socket_up(
+        self, connect, monkeypatch
+    ):
+        lines = (_FIXTURES / "tPEPE_USD_P0.ndjson").read_text().splitlines()
+        emitter = EventEmitter()
+        seen: list = []
+        for event in ("checksum", "checksum-mismatch", "t_book_update"):
+            emitter.on(event, lambda *a, e=event: seen.append(e))
+
+        def broken(self, entry):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(ManagedOrderBook, "update", broken)
+        bucket = BfxWebSocketBucket(_HOST, emitter, manage_order_books=True)
+        connect(FakeWebSocket(incoming=lines))
+
+        await bucket.start()  # returns normally: every frame was consumed
+
+        assert seen.count("checksum") == 3
+        assert "t_book_update" in seen and "checksum-mismatch" in seen
 
     def test_mismatch_is_logged(self, caplog):
         handler = PublicChannelsHandler(MagicMock(), manage_order_books=True)
@@ -446,7 +544,7 @@ def test_event_is_registrable():
 
 class TestBucketLifecycle:
     async def test_unsubscribe_and_reconnect_drop_the_books(self, connect):
-        path = _FIXTURES / "fUSD_P0.ndjson"
+        path = _FIXTURES / "tPEPE_USD_P0.ndjson"
         lines = path.read_text().splitlines()
         sub_id = json.loads(lines[0])["subId"]
         bucket = BfxWebSocketBucket(

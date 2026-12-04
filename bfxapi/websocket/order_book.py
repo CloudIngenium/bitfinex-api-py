@@ -10,16 +10,11 @@ checksum):
 * trading books (P0-P4): ``price:amount``; bids by price descending, asks by
   price ascending;
 * trading raw books (R0): ``order_id:amount``; ordered by price as above,
-  orders at one price by id ascending;
-* funding books (P0-P4): ``rate:amount``; bids (amount < 0) by rate
-  descending, asks (amount > 0) by rate ascending. Bitfinex does not
-  document funding checksums; this layout was derived from, and verified
-  against, live frames (``tests/fixtures/ws_book_checksum_2026-12-04``).
-  Levels at the same rate (different periods) keep the order Bitfinex sent
-  them in.
+  orders at one price by id ascending.
 
-Funding raw books (R0) are not supported: Bitfinex documents no checksum
-for them and none was observed live.
+Funding books (``f...``, any precision) are not supported: Bitfinex does
+not document their checksum layout, and the layout inferred from live
+frames did not hold (docs/evidence/ws-book-checksum-2026-12-04.json).
 
 The CRC covers the numbers as Bitfinex wrote them on the wire, so each one
 is turned back into that text: a lossless decode keeps the token itself; a
@@ -32,7 +27,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from math import isfinite
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from bfxapi._utils.financial_json import FinancialTokenDecimal
 
@@ -49,13 +44,17 @@ _Entry = list[Any]
 class ChecksumMismatch:
     """Payload of the ``checksum-mismatch`` event: no book data at all.
 
-    ``expected`` is the checksum Bitfinex sent, ``computed`` the one of the
-    local book; both signed 32-bit integers, as on the wire.
+    ``reason="checksum"``: ``expected`` is the checksum Bitfinex sent,
+    ``computed`` the one of the local book; both signed 32-bit integers, as
+    on the wire. ``reason="book-error"``: the managed book failed on a
+    frame and was dropped until its next snapshot; both are None. Either
+    way the consumer should resync (``resubscribe``).
     """
 
     symbol: str
-    expected: int
-    computed: int
+    expected: int | None
+    computed: int | None
+    reason: Literal["checksum", "book-error"] = "checksum"
 
 
 def _js_number(value: float) -> str:
@@ -130,43 +129,57 @@ def _signed_crc32(text: str) -> int:
     return _as_int32(zlib.crc32(text.encode("utf-8")))
 
 
+def _numeric(value: Any) -> Any:
+    """A value to compare and key on: wire text (``str``) becomes Decimal.
+
+    The entry itself keeps the original value, so the checksum still hashes
+    the token; only ordering, keying and deletion tests use this.
+    """
+    if isinstance(value, str):
+        return Decimal(value)
+
+    return value
+
+
 class ManagedOrderBook:
-    """One book channel's state, kept from its snapshot and updates.
+    """One trading book channel's state, kept from its snapshot and updates.
 
     Feed it the frames' entries exactly as decoded (``[price, count,
-    amount]``, ``[order_id, price, amount]`` or ``[rate, period, count,
-    amount]``), then `verify` each checksum. A client created with
-    ``manage_order_books=True`` does this for every book subscription and
-    emits ``checksum-mismatch``; a consumer can also drive one by hand.
+    amount]``, or ``[order_id, price, amount]`` for a raw ``R0`` book; wire
+    text ``str`` values are accepted too), then `verify` each checksum. A
+    client created with ``manage_order_books=True`` does this for every
+    trading book subscription and emits ``checksum-mismatch``; a consumer
+    can also drive one by hand.
 
-    Deletions: a trading or funding level goes with ``count == 0``, a
-    trading raw-book order with ``price == 0``. A deletion of an unknown
-    level is ignored, as Bitfinex's own clients do.
+    Deletions: a level goes with ``count == 0``, a raw-book order with
+    ``price == 0``. A deletion of an unknown level is ignored, as Bitfinex's
+    own clients do.
+
+    Funding books (``f...``) raise ValueError: Bitfinex does not document
+    their checksum layout.
     """
 
     def __init__(self, symbol: str, prec: str = "P0") -> None:
-        if not symbol.startswith(("t", "f")):
+        if symbol.startswith("f"):
+            raise ValueError(
+                f"Funding book {symbol!r} is not supported: Bitfinex does not "
+                "document the funding checksum layout, so it cannot be "
+                "verified."
+            )
+
+        if not symbol.startswith("t"):
             raise ValueError(
                 f"Unsupported book symbol {symbol!r}: expected a trading "
-                "(t...) or funding (f...) symbol."
+                "(t...) symbol."
             )
 
         if prec not in _PRECISIONS:
             raise ValueError(f"Unsupported book precision {prec!r}.")
 
-        if symbol.startswith("f") and prec == "R0":
-            raise ValueError(
-                "Funding raw books (R0) are not supported: Bitfinex "
-                "documents no checksum for them."
-            )
-
         self.symbol, self.prec = symbol, prec
-
-        self.__funding = symbol.startswith("f")
 
         self.__raw = prec == "R0"
 
-        # Insertion-ordered: levels at one funding rate keep arrival order.
         self.__levels: dict[Any, _Entry] = {}
 
     def snapshot(self, entries: Iterable[Sequence[Any]]) -> None:
@@ -178,16 +191,9 @@ class ManagedOrderBook:
 
     def update(self, entry: Sequence[Any]) -> None:
         """Apply one update entry: insert, replace or delete a level."""
-        if self.__funding:
-            # [RATE, PERIOD, COUNT, AMOUNT]
-            key: Any = (entry[0], entry[1])
-            deleted = entry[2] == 0
-        elif self.__raw:
-            # [ORDER_ID, PRICE, AMOUNT]
-            key, deleted = entry[0], entry[1] == 0
-        else:
-            # [PRICE, COUNT, AMOUNT]
-            key, deleted = entry[0], entry[1] == 0
+        # [ORDER_ID, PRICE, AMOUNT] (R0) or [PRICE, COUNT, AMOUNT]: either
+        # way the key is entry[0] and a zero entry[1] deletes it.
+        key, deleted = _numeric(entry[0]), _numeric(entry[1]) == 0
 
         if deleted:
             self.__levels.pop(key, None)
@@ -218,20 +224,26 @@ class ManagedOrderBook:
     def __sides(self) -> tuple[list[_Entry], list[_Entry]]:
         levels = list(self.__levels.values())
 
-        if self.__funding:
-            # Python's sort is stable: equal rates keep arrival order.
-            bids = sorted((e for e in levels if e[3] < 0), key=lambda e: -e[0])
-            asks = sorted((e for e in levels if e[3] > 0), key=lambda e: e[0])
-        elif self.__raw:
-            bids = sorted(
-                (e for e in levels if e[2] > 0), key=lambda e: (-e[1], e[0])
-            )
-            asks = sorted(
-                (e for e in levels if e[2] < 0), key=lambda e: (e[1], e[0])
-            )
+        def amount(entry: _Entry) -> Any:
+            return _numeric(entry[2])
+
+        if self.__raw:
+            # By price, then order id ascending.
+            def bid_key(entry: _Entry) -> Any:
+                return (-_numeric(entry[1]), _numeric(entry[0]))
+
+            def ask_key(entry: _Entry) -> Any:
+                return (_numeric(entry[1]), _numeric(entry[0]))
         else:
-            bids = sorted((e for e in levels if e[2] > 0), key=lambda e: -e[0])
-            asks = sorted((e for e in levels if e[2] < 0), key=lambda e: e[0])
+
+            def bid_key(entry: _Entry) -> Any:
+                return -_numeric(entry[0])
+
+            def ask_key(entry: _Entry) -> Any:
+                return _numeric(entry[0])
+
+        bids = sorted((e for e in levels if amount(e) > 0), key=bid_key)
+        asks = sorted((e for e in levels if amount(e) < 0), key=ask_key)
 
         return bids, asks
 
@@ -239,15 +251,13 @@ class ManagedOrderBook:
         """The book's checksum, as Bitfinex computes it (signed int32)."""
         bids, asks = self.__sides()
 
-        amount = 3 if self.__funding else 2
-
         values: list[str] = []
 
         for index in range(_CHECKSUM_DEPTH):
             for side in (bids, asks):
                 if index < len(side):
                     values.append(wire_number(side[index][0]))
-                    values.append(wire_number(side[index][amount]))
+                    values.append(wire_number(side[index][2]))
 
         return _signed_crc32(":".join(values))
 
