@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 import uuid
+from collections.abc import AsyncIterable
 from typing import Any, cast
 
 import websockets.asyncio.client
@@ -14,6 +15,12 @@ from bfxapi._utils.json_decoder import JSONDecoder
 from bfxapi.websocket._connection import Connection
 from bfxapi.websocket._handlers import PublicChannelsHandler
 from bfxapi.websocket.subscriptions import Subscription
+
+from .packet_watchdog import (
+    WatchedFrames,
+    abort_transport,
+    validate_packet_watchdog_delay,
+)
 
 _CHECKSUM_FLAG_VALUE = 131_072
 
@@ -53,6 +60,11 @@ class BfxWebSocketBucket(Connection):
 
     _opened_at: float = 0.0
 
+    # Seconds at the end of the last socket's life that were silence (set
+    # when the packet watchdog fires): not uptime, so a socket that only
+    # stayed "up" frozen never resets the supervisor's backoff.
+    _silent_for: float = 0.0
+
     def __init__(
         self,
         host: str,
@@ -60,7 +72,12 @@ class BfxWebSocketBucket(Connection):
         *,
         lossless_financial_decode: bool = False,
         decimal_mode: bool | None = None,
+        packet_watchdog_delay: float | None = None,
     ) -> None:
+        self.__packet_watchdog_delay = validate_packet_watchdog_delay(
+            packet_watchdog_delay
+        )
+
         super().__init__(host)
         self.__decode_options = financial_decode_options(
             lossless_financial_decode
@@ -110,6 +127,8 @@ class BfxWebSocketBucket(Connection):
 
             self._opened_at = time.monotonic()
 
+            self._silent_for = 0.0
+
             await self.__recover_state()
 
             # Every waiter: the client's readiness wait and any subscribe()
@@ -117,7 +136,7 @@ class BfxWebSocketBucket(Connection):
             async with self.__condition:
                 self.__condition.notify_all()
 
-            async for _message in self._websocket:
+            async for _message in self.__frames(websocket):
                 message = json.loads(
                     _message, cls=JSONDecoder, **self.__decode_options
                 )
@@ -151,6 +170,28 @@ class BfxWebSocketBucket(Connection):
                             self.__event_emitter.emit("heartbeat", subscription)
                         else:
                             self.__handler.handle(subscription, message[1:])
+
+    def __frames(self, websocket: Any) -> AsyncIterable[Any]:
+        """The socket's frames, watched when the packet watchdog is on.
+
+        Armed only while the bucket holds a subscription (confirmed or
+        pending): every subscribed channel heartbeats, an empty socket does
+        not. When it fires the supervisor sees a dropped socket (and logs it
+        at WARNING, delay included) and brings the bucket back.
+        """
+        if self.__packet_watchdog_delay is None:
+            return cast(AsyncIterable[Any], websocket)
+
+        return WatchedFrames(
+            websocket,
+            self.__packet_watchdog_delay,
+            armed=lambda: self.count > 0 and not self._closing,
+            on_silence=self.__on_silence,
+            abort=lambda: abort_transport(websocket),
+        )
+
+    def __on_silence(self, delay: float) -> None:
+        self._silent_for = delay
 
     async def __on_subscribed(self, message: dict[str, Any]) -> None:
         chan_id = cast(int, message["chan_id"])
@@ -286,7 +327,7 @@ class BfxWebSocketBucket(Connection):
     def _uptime(self) -> float:
         """Seconds since the last socket opened (or, once it is gone, until
         now): what the supervisor reads right after it dropped."""
-        return time.monotonic() - self._opened_at
+        return time.monotonic() - self._opened_at - self._silent_for
 
     async def wait(self) -> None:
         async with self.__condition:

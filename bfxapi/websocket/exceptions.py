@@ -1,7 +1,30 @@
 from typing import Any
 
+from websockets.exceptions import ConnectionClosedError
+
 from bfxapi.exceptions import BfxBaseException
 from bfxapi.rest.exceptions import NetworkError, RefusedWriteError
+
+
+class PacketWatchdogTimeout(ConnectionClosedError):
+    """No frame of any kind (heartbeats included) arrived on a watched
+    connection for `delay` seconds (``packet_watchdog_delay``).
+
+    A `websockets.exceptions.ConnectionClosedError` with no close frame
+    received or sent: the client takes exactly the path a dropped socket
+    takes (the reconnect, its backoff, confirmed writes failing as
+    outcome-unknown). It never reaches the owner by itself.
+    """
+
+    def __init__(self, delay: float) -> None:
+        super().__init__(rcvd=None, sent=None)
+        self.delay = delay
+
+    def __str__(self) -> str:
+        return (
+            f"no frame received for {self.delay:g}s (packet watchdog): "
+            "the connection is treated as lost"
+        )
 
 
 class ConnectionNotOpen(BfxBaseException):
