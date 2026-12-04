@@ -499,7 +499,7 @@ def on_notification(notification: Notification[Order | None]):
 bfx.wss.run()
 ```
 
-On every `*-req-notification` event (`on-req`, `ou-req`, `oc-req`, `fon-req`, `foc-req`), `notification.data` is `None` when Bitfinex sends no readable DATA, typically with an `ERROR` status; `mts`, `type`, `status` and `text` are always set. Such a notification is still emitted, never dropped. DATA that is present but unreadable logs a WARNING, and a `SUCCESS` with unreadable DATA logs an ERROR (the order or offer exists, but untyped). These messages go to the standard-library logger `bfxapi.websocket._handlers.auth_events_handler` (configure it through the root `logging` hierarchy), not to the client's own `logger`.
+On every `*-req-notification` event (`on-req`, `ou-req`, `oc-req`, `fon-req`, `foc-req`), `notification.data` is `None` when Bitfinex sends no readable DATA, typically with an `ERROR` status; `mts`, `type` and `status` are always set; `text` is `None` when Bitfinex sends none, as on many `SUCCESS` replies (e.g. a funding-offer cancel). Such a notification is still emitted, never dropped. DATA that is present but unreadable logs a WARNING, and a `SUCCESS` with unreadable DATA logs an ERROR (the order or offer exists, but untyped). These messages go to the standard-library logger `bfxapi.websocket._handlers.auth_events_handler` (configure it through the root `logging` hierarchy), not to the client's own `logger`.
 
 ---
 
