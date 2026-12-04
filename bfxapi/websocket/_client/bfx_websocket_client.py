@@ -36,6 +36,7 @@ from bfxapi.websocket.exceptions import (
     UnknownSubscriptionError,
     VersionMismatchError,
 )
+from bfxapi.websocket.order_book import ManagedOrderBook
 
 from .bfx_websocket_bucket import BfxWebSocketBucket
 from .bfx_websocket_inputs import BfxWebSocketInputs
@@ -148,9 +149,20 @@ class BfxWebSocketClient(Connection):
         decimal_mode: bool | None = None,
         nonce_provider: Callable[[], int] | None = None,
         packet_watchdog_delay: float | None = None,
+        manage_order_books: bool = False,
     ) -> None:
         """
         Args:
+            manage_order_books: Keep a local copy of every trading book
+                subscription (P0-P4 and R0; funding books are not managed,
+                a WARNING says so once per subscription) and check
+                it against each checksum Bitfinex sends. A mismatch emits
+                ``checksum-mismatch`` with the subscription and a
+                `ChecksumMismatch` (symbol, expected, computed, reason;
+                expected and computed are None when reason is
+                ``"book-error"``); resync with
+                `resubscribe`. Read a book with `get_order_book`. False (the
+                default) keeps no book and emits nothing new.
             packet_watchdog_delay: Seconds without a single frame
                 (heartbeats included) after which a connection is treated
                 as lost and goes through the reconnect a dropped socket
@@ -175,6 +187,7 @@ class BfxWebSocketClient(Connection):
         self.__nonce_provider = nonce_provider
         self.__lossless_financial_decode = lossless_financial_decode
         self.__decimal_mode = decimal_mode
+        self.__manage_order_books = manage_order_books
         self.__decode_options = financial_decode_options(
             lossless_financial_decode
         )
@@ -793,6 +806,7 @@ class BfxWebSocketClient(Connection):
             lossless_financial_decode=self.__lossless_financial_decode,
             decimal_mode=self.__decimal_mode,
             packet_watchdog_delay=self.__packet_watchdog_delay,
+            manage_order_books=self.__manage_order_books,
             logger=self.__logger,
         )
 
@@ -918,6 +932,19 @@ class BfxWebSocketClient(Connection):
         raise UnknownSubscriptionError(
             f"Unable to find a subscription with sub_id <{sub_id}>."
         )
+
+    def get_order_book(self, sub_id: str) -> ManagedOrderBook | None:
+        """A copy of the managed book of the book subscription `sub_id`.
+
+        None unless the client was created with ``manage_order_books=True``
+        and the subscription's snapshot has arrived (and, after a
+        reconnection, arrived again).
+        """
+        for bucket in self.__buckets:
+            if bucket.has(sub_id):
+                return bucket.order_book(sub_id)
+
+        return None
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
         """Shut the client down, in any state.

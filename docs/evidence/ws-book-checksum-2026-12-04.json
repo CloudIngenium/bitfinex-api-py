@@ -1,0 +1,23 @@
+{
+  "captured_at": "2026-12-04",
+  "source": "wss://api-pub.bitfinex.com/ws/2 (public, unauthenticated; no keys)",
+  "purpose": "Real book frames and Bitfinex `cs` checksums for G29 (managed order books). The fixtures keep the raw wire text of every frame, so numeric tokens (1e-8, 0.00000327, 0.00007000000000000001, 1760711561.6837175, negative amounts) are exactly what Bitfinex hashed.",
+  "sent": [
+    {"event": "conf", "flags": 131072},
+    {"event": "subscribe", "channel": "book", "freq": "F0", "len": "25", "symbol": "tBTCUSD|tPEPE:USD|fUSD|fBTC|fUST", "prec": "P0|P1|P2|R0"}
+  ],
+  "captures": [
+    {"seconds": 20, "subscriptions": ["tBTCUSD P0", "tBTCUSD R0", "tBTCUSD P2", "tPEPE:USD P0", "fUSD P0", "fUSD R0"]},
+    {"seconds": 28, "subscriptions": ["fUSD P0", "fBTC P0", "fUST P0", "fUSD P1"]},
+    {"seconds": 28, "subscriptions": ["fUSD P0", "fUSD P0 len 100", "fEUR P0"]}
+  ],
+  "fixtures": "tests/fixtures/ws_book_checksum_2026-12-04/*.ndjson: the `subscribed` frame, then the channel's frames up to its third `cs` (heartbeats dropped)",
+  "findings": [
+    "Trading P0/P2 (tBTCUSD, tPEPE:USD): price:amount, bids by price desc, asks by price asc, interleaved bid/ask; every captured cs matched.",
+    "Trading R0 (tBTCUSD): order_id:amount, ordered by price then id ascending; every captured cs matched.",
+    "Funding P0/P1 (fUSD, fUSD len 100, fBTC, fUST): a candidate layout (rate:amount; bids amount < 0 by rate desc, asks amount > 0 by rate asc; equal rates in arrival order) matched the 10 funding cs frames the fixtures hold (an earlier count of 12 included frames past the fixtures' cut and is not reproducible from them). Those matches only had snapshot-only ties: no update had inserted a level at an already-present rate.",
+    "Funding layout REJECTED in review (2026-12-04, more live data): keying levels by (rate, period) ignores the side, so on P4 books a bid and an ask at the same rate and period collapse into one level (0/9 and 0/15 cs matched); and equal-rate levels inserted by updates land in an order the arrival-order rule does not predict (12 of 13 such cs mismatched). Bitfinex's checksum doc does not cover funding books, so funding books (any precision) are not managed; the funding fixtures stay as evidence only.",
+    "Funding cs frames are much rarer than trading ones (none for fUSD P0 in one 20 s window, none for fUSD R0 or fEUR P0 at all).",
+    "The numbers are hashed as written on the wire: JavaScript Number#toString layout (1e-8, 1.643835616438356e-8, 0.00000327), never rounded."
+  ]
+}

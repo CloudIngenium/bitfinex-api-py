@@ -16,6 +16,7 @@ from bfxapi._utils.json_decoder import JSONDecoder
 from bfxapi.websocket._connection import Connection
 from bfxapi.websocket._handlers import PublicChannelsHandler
 from bfxapi.websocket.exceptions import SubscriptionRejectedError
+from bfxapi.websocket.order_book import ManagedOrderBook
 from bfxapi.websocket.subscriptions import Subscription
 
 from .packet_watchdog import (
@@ -77,6 +78,7 @@ class BfxWebSocketBucket(Connection):
         lossless_financial_decode: bool = False,
         decimal_mode: bool | None = None,
         packet_watchdog_delay: float | None = None,
+        manage_order_books: bool = False,
         logger: Logger = _DEFAULT_LOGGER,
     ) -> None:
         self.__packet_watchdog_delay = validate_packet_watchdog_delay(
@@ -98,7 +100,9 @@ class BfxWebSocketBucket(Connection):
         self.__condition = asyncio.locks.Condition()
 
         self.__handler = PublicChannelsHandler(
-            event_emitter=self.__event_emitter, decimal_mode=decimal_mode
+            event_emitter=self.__event_emitter,
+            decimal_mode=decimal_mode,
+            manage_order_books=manage_order_books,
         )
 
     @property
@@ -289,6 +293,10 @@ class BfxWebSocketBucket(Connection):
         # when it was recorded, so nothing re-requests it either.
         self.__cancellations.clear()
 
+        # Managed books belong to the socket that has just gone: each one is
+        # rebuilt from the snapshot its resubscription brings.
+        self.__handler.forget_order_books()
+
         # Every confirmed subscription becomes pending BEFORE anything is
         # sent. The server can hang up mid-recovery (20051, maintenance): a
         # subscription popped and not yet re-sent was lost for good, while a
@@ -345,6 +353,8 @@ class BfxWebSocketBucket(Connection):
 
                 del self.__subscriptions[chan_id]
 
+                self.__handler.forget_order_books([sub_id])
+
                 await self._websocket.send(message=json.dumps(unsubscription))
 
     @Connection._require_websocket_connection
@@ -381,6 +391,10 @@ class BfxWebSocketBucket(Connection):
             subscription["sub_id"] == sub_id
             for subscription in self.__subscriptions.values()
         )
+
+    def order_book(self, sub_id: str) -> ManagedOrderBook | None:
+        """A copy of the managed book of `sub_id` (manage_order_books)."""
+        return self.__handler.order_book(sub_id)
 
     def _uptime(self) -> float:
         """Seconds since the last socket opened (or, once it is gone, until
