@@ -3,6 +3,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterable
+from logging import Logger
 from typing import Any, cast
 
 import websockets.asyncio.client
@@ -14,6 +15,7 @@ from bfxapi._utils.financial_json import financial_decode_options
 from bfxapi._utils.json_decoder import JSONDecoder
 from bfxapi.websocket._connection import Connection
 from bfxapi.websocket._handlers import PublicChannelsHandler
+from bfxapi.websocket.exceptions import SubscriptionRejectedError
 from bfxapi.websocket.subscriptions import Subscription
 
 from .packet_watchdog import (
@@ -25,6 +27,8 @@ from .packet_watchdog import (
 _CHECKSUM_FLAG_VALUE = 131_072
 
 _SERVICE_RESTART = 1012
+
+_DEFAULT_LOGGER = Logger("bfxapi.websocket._client", level=0)
 
 _RESTART_CODES: dict[int | None, str] = {
     20051: "Stop/Restart WebSocket Server (please reconnect).",
@@ -73,10 +77,13 @@ class BfxWebSocketBucket(Connection):
         lossless_financial_decode: bool = False,
         decimal_mode: bool | None = None,
         packet_watchdog_delay: float | None = None,
+        logger: Logger = _DEFAULT_LOGGER,
     ) -> None:
         self.__packet_watchdog_delay = validate_packet_watchdog_delay(
             packet_watchdog_delay
         )
+
+        self.__logger = logger
 
         super().__init__(host)
         self.__decode_options = financial_decode_options(
@@ -144,6 +151,8 @@ class BfxWebSocketBucket(Connection):
                 if isinstance(message, dict):
                     if message["event"] == "subscribed":
                         await self.__on_subscribed(message)
+                    elif message["event"] == "error":
+                        self.__on_error(message)
                     elif message["event"] == "info" and (
                         reason := _RESTART_CODES.get(message.get("code"))
                     ):
@@ -187,11 +196,60 @@ class BfxWebSocketBucket(Connection):
             self.__packet_watchdog_delay,
             armed=lambda: self.count > 0 and not self._closing,
             on_silence=self.__on_silence,
-            abort=lambda: abort_transport(websocket),
+            abort=lambda: abort_transport(websocket, self.__logger),
         )
 
     def __on_silence(self, delay: float) -> None:
         self._silent_for = delay
+
+    def __on_error(self, message: dict[str, Any]) -> None:
+        """A subscribe Bitfinex refused: drop it from the pendings.
+
+        Left pending it was never confirmed and never cleared: resent on
+        every reconnect, refused every time, and (with the packet watchdog
+        on) a bucket holding only refused subscriptions stayed armed, went
+        silent and reconnected forever. An error with no sub_id, or one this
+        bucket did not send, is left alone.
+        """
+        if not isinstance(sub_id := message.get("sub_id"), str):
+            return
+
+        if sub_id in self.__cancellations:
+            # Cancelled while pending, then refused: the "subscribed" its
+            # cancellation waited for will never come, and the owner has
+            # already let it go.
+            self.__cancellations.discard(sub_id)
+
+            return
+
+        pending = next(
+            (
+                pending
+                for pending in self.__pendings
+                if pending["subId"] == sub_id
+            ),
+            None,
+        )
+
+        if pending is None:
+            return
+
+        self.__pendings.remove(pending)
+
+        channel = cast(str | None, pending.get("channel"))
+
+        code, msg = message.get("code"), message.get("msg")
+
+        self.__logger.error(
+            f"Bitfinex rejected subscription {sub_id!r} to channel "
+            f"{channel!r} (code {code}: {msg}): it is dropped and will not "
+            "be resent."
+        )
+
+        self.__event_emitter.emit(
+            "error",
+            SubscriptionRejectedError(sub_id, channel, code, msg, raw=message),
+        )
 
     async def __on_subscribed(self, message: dict[str, Any]) -> None:
         chan_id = cast(int, message["chan_id"])

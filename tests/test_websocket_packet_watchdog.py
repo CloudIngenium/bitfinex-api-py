@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from bfxapi import Client
-from bfxapi.websocket._client import bfx_websocket_client
+from bfxapi.websocket._client import bfx_websocket_client, packet_watchdog
 from bfxapi.websocket._client.bfx_websocket_bucket import BfxWebSocketBucket
 from bfxapi.websocket._client.bfx_websocket_client import (
     BfxWebSocketClient,
@@ -29,6 +29,7 @@ from bfxapi.websocket._client.packet_watchdog import (
 from bfxapi.websocket._event_emitter import BfxEventEmitter
 from bfxapi.websocket.exceptions import (
     PacketWatchdogTimeout,
+    SubscriptionRejectedError,
     WriteOutcomeUnknownError,
 )
 
@@ -137,6 +138,48 @@ class TestValidation:
         assert client.wss._BfxWebSocketClient__packet_watchdog_delay == 60.0
 
 
+class TestDelayFloor:
+    def _floor_warnings(self, caplog):
+        return [
+            record
+            for record in caplog.records
+            if record.levelno == logging.WARNING
+            and "below the recommended minimum" in record.getMessage()
+        ]
+
+    def test_the_floor_is_twice_the_heartbeat(self):
+        assert packet_watchdog._MIN_RECOMMENDED_DELAY == 30.0
+
+    @pytest.mark.parametrize("delay", [_DELAY, 15, 29.9])
+    def test_a_short_delay_is_accepted_with_a_warning(self, delay, caplog):
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+
+        client = BfxWebSocketClient(
+            _HOST,
+            logger=logging.getLogger(_LOGGER),
+            packet_watchdog_delay=delay,
+        )
+
+        assert client._BfxWebSocketClient__packet_watchdog_delay == delay
+        (warning,) = self._floor_warnings(caplog)
+        message = warning.getMessage()
+        assert f"{float(delay):g}s" in message
+        assert "30s" in message
+        assert "between two heartbeats" in message
+
+    @pytest.mark.parametrize("delay", [None, 30, 60])
+    def test_no_warning_at_or_above_the_floor(self, delay, caplog):
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+
+        BfxWebSocketClient(
+            _HOST,
+            logger=logging.getLogger(_LOGGER),
+            packet_watchdog_delay=delay,
+        )
+
+        assert self._floor_warnings(caplog) == []
+
+
 class TestDefaultOff:
     def test_the_default_reads_the_socket_itself(self):
         client = BfxWebSocketClient(_HOST, credentials=_credentials())
@@ -182,7 +225,7 @@ class TestMainSocket:
             record
             for record in caplog.records
             if record.levelno == logging.WARNING
-            and "packet_watchdog_delay" in record.getMessage()
+            and "No frame received" in record.getMessage()
         ]
         assert warnings
         assert f"{_DELAY:g}s" in warnings[0].getMessage()
@@ -253,8 +296,11 @@ class TestMainSocket:
     ):
         # Up for longer than the stability bar only because the watchdog
         # waited: the silence is not uptime, so the backoff keeps growing.
+        # The bar sits just under the delay: counted as uptime, the silence
+        # alone would clear it, while what is left once it is subtracted
+        # (scheduling slack) stays far below it even on a loaded runner.
         monkeypatch.setattr(
-            bfx_websocket_client, "_STABLE_CONNECTION_TIME", _DELAY / 2
+            bfx_websocket_client, "_STABLE_CONNECTION_TIME", _DELAY * 0.9
         )
         resets: list = []
         monkeypatch.setattr(_Delay, "reset", lambda self: resets.append(1))
@@ -276,6 +322,32 @@ class TestMainSocket:
 
         assert events.get("disconnected") == 1
         assert len(sockets) == 1
+
+    async def test_close_while_silent_ends_without_a_watchdog_reconnect(
+        self, running, no_backoff, caplog
+    ):
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        client, sockets, events, task = await running(
+            packet_watchdog_delay=_DELAY
+        )
+        await settle(lambda: client.authentication)
+
+        # Most of the delay already spent in silence when close() lands.
+        await asyncio.sleep(_DELAY * 0.7)
+
+        await client.close()
+        await asyncio.wait_for(task, 2)
+
+        # Past the point the watchdog would have fired.
+        await asyncio.sleep(_DELAY * 2)
+
+        assert len(sockets) == 1
+        assert sockets[0].transport.aborted == 0
+        assert events.get("disconnected") == 1
+        assert not any(
+            "No frame received" in record.getMessage()
+            for record in caplog.records
+        )
 
 
 class TestBuckets:
@@ -336,6 +408,166 @@ class TestBuckets:
         baseline = bucket._uptime()
         bucket._silent_for = 100.0
         assert bucket._uptime() == pytest.approx(baseline - 100.0, abs=1.0)
+
+
+def _rejection(sub_id: str, channel: str = "ticker") -> str:
+    # What Bitfinex answers a subscribe it refuses with.
+    return json.dumps(
+        {
+            "event": "error",
+            "msg": "Subscription failed (generic)",
+            "code": 10300,
+            "channel": channel,
+            "subId": sub_id,
+        }
+    )
+
+
+def _subscribes(websocket: FakeWebSocket) -> list[str]:
+    return [
+        frame["subId"]
+        for frame in websocket.events
+        if isinstance(frame, dict) and frame.get("event") == "subscribe"
+    ]
+
+
+class TestRejectedSubscriptions:
+    async def test_a_rejected_only_bucket_is_not_armed_and_never_reconnects(
+        self, running, no_backoff, caplog
+    ):
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        # Bucket sockets hold open and never confirm: the only answer the
+        # subscribe gets is the rejection.
+        client, sockets, _, _ = await running(
+            credentials=False,
+            factory=lambda: _socket(hold=True),
+            packet_watchdog_delay=_DELAY,
+        )
+        errors: list = []
+        client.on("error", errors.append)
+
+        await client.subscribe("ticker", symbol="tBTCUSD", sub_id="t1")
+        await settle(lambda: len(sockets) == 2)
+
+        sockets[1].deliver(_rejection("t1"))
+        await settle(lambda: bool(errors))
+
+        # Well past the delay: an armed bucket would have fired twice.
+        await asyncio.sleep(_DELAY * 4)
+
+        assert len(sockets) == 2
+        assert sockets[1].transport.aborted == 0
+        assert _subscribes(sockets[1]) == ["t1"]
+
+        (error,) = errors
+        assert isinstance(error, SubscriptionRejectedError)
+        assert (error.sub_id, error.channel) == ("t1", "ticker")
+        assert (error.code, error.msg) == (
+            10300,
+            "Subscription failed (generic)",
+        )
+
+        rejected = [
+            record
+            for record in caplog.records
+            if record.levelno == logging.ERROR
+            and "rejected subscription" in record.getMessage()
+        ]
+        assert len(rejected) == 1
+        message = rejected[0].getMessage()
+        assert "'t1'" in message and "'ticker'" in message
+        assert "10300" in message
+        assert not any(
+            "No frame received" in record.getMessage()
+            or "PacketWatchdogTimeout" in record.getMessage()
+            for record in caplog.records
+        )
+
+    async def test_a_rejected_subscription_is_not_resent_on_recover(
+        self, connect_each
+    ):
+        sockets = connect_each(lambda: _socket(hold=True))
+        emitter = BfxEventEmitter(loop=None)
+        errors: list = []
+        emitter.on("error", errors.append)
+        bucket = BfxWebSocketBucket(
+            _HOST,
+            emitter,
+            packet_watchdog_delay=60,
+            logger=logging.getLogger(_LOGGER),
+        )
+
+        first = asyncio.create_task(bucket.start())
+        await settle(lambda: bucket.open)
+        await bucket.subscribe("ticker", sub_id="t1", symbol="tBTCUSD")
+        await bucket.subscribe("trades", sub_id="t2", symbol="tETHUSD")
+
+        sockets[0].deliver(_rejection("t1"))
+        await settle(lambda: bucket.count == 1)
+
+        assert bucket.ids == ["t2"]
+        assert not bucket.has("t1")
+        assert len(errors) == 1
+
+        # The socket drops; a fresh one resubscribes what is left.
+        sockets[0].fail(OSError("dropped"))
+        with pytest.raises(OSError):
+            await asyncio.wait_for(first, 2)
+
+        second = asyncio.create_task(bucket.start())
+        await settle(lambda: len(sockets) == 2 and bucket.open)
+        await settle(lambda: bool(_subscribes(sockets[1])))
+
+        assert _subscribes(sockets[1]) == ["t2"]
+
+        await bucket.close()
+        await asyncio.wait_for(second, 2)
+
+    async def test_an_unrelated_error_is_left_alone(self, connect):
+        websocket = connect(_socket(hold=True))
+        emitter = BfxEventEmitter(loop=None)
+        errors: list = []
+        emitter.on("error", errors.append)
+        bucket = BfxWebSocketBucket(_HOST, emitter)
+
+        task = asyncio.create_task(bucket.start())
+        await settle(lambda: bucket.open)
+        await bucket.subscribe("ticker", sub_id="t1", symbol="tBTCUSD")
+
+        # No subId, and a subId this bucket never sent.
+        websocket.deliver(json.dumps({"event": "error", "code": 10305}))
+        websocket.deliver(_rejection("other"))
+        await asyncio.sleep(0.05)
+
+        assert bucket.ids == ["t1"]
+        assert errors == []
+
+        await bucket.close()
+        await asyncio.wait_for(task, 2)
+
+    async def test_a_cancelled_then_rejected_subscription_is_silent(
+        self, connect
+    ):
+        websocket = connect(_socket(hold=True))
+        emitter = BfxEventEmitter(loop=None)
+        errors: list = []
+        emitter.on("error", errors.append)
+        bucket = BfxWebSocketBucket(_HOST, emitter)
+
+        task = asyncio.create_task(bucket.start())
+        await settle(lambda: bucket.open)
+        await bucket.subscribe("ticker", sub_id="t1", symbol="tBTCUSD")
+        await bucket.unsubscribe("t1")
+
+        websocket.deliver(_rejection("t1"))
+        await asyncio.sleep(0.05)
+
+        assert bucket.count == 0
+        assert bucket._BfxWebSocketBucket__cancellations == set()
+        assert errors == []
+
+        await bucket.close()
+        await asyncio.wait_for(task, 2)
 
 
 async def _source(frames, *, end=True, error=None, hold=None):
@@ -426,5 +658,23 @@ class TestAbortTransport:
         abort_transport(websocket)
         assert websocket.transport.aborted == 1
 
-    def test_a_socket_without_a_transport_is_left_alone(self):
-        abort_transport(object())
+    def test_a_socket_without_a_transport_is_left_alone(self, caplog):
+        caplog.set_level(logging.DEBUG, logger=_LOGGER)
+
+        abort_transport(object(), logging.getLogger(_LOGGER))
+
+        assert any(
+            record.levelno == logging.DEBUG
+            and "no transport to abort" in record.getMessage()
+            for record in caplog.records
+        )
+
+    def test_a_transport_abort_logs_nothing(self, caplog):
+        caplog.set_level(logging.DEBUG, logger=_LOGGER)
+
+        abort_transport(
+            SimpleNamespace(transport=_Transport()),
+            logging.getLogger(_LOGGER),
+        )
+
+        assert caplog.records == []

@@ -159,11 +159,15 @@ class BfxWebSocketClient(Connection):
                 account channel's heartbeat keeps it talking) and every
                 subscription bucket that holds a subscription. Bitfinex
                 sends a heartbeat about every 15 s, so keep it well above
-                that (e.g. 60). Raises TypeError or ValueError unless it is
-                None or a positive, finite number.
+                that: 60 or more is recommended, and below 30 a WARNING is
+                logged. websockets' own keepalive already drops a dead TCP
+                connection within ~40 s; this catches a connection that
+                still answers pings but stopped delivering data. Raises
+                TypeError or ValueError unless it is None or a positive,
+                finite number.
         """
         self.__packet_watchdog_delay = validate_packet_watchdog_delay(
-            packet_watchdog_delay
+            packet_watchdog_delay, logger
         )
 
         super().__init__(host)
@@ -771,7 +775,7 @@ class BfxWebSocketClient(Connection):
             self.__packet_watchdog_delay,
             armed=lambda: not self.__closing,
             on_silence=self.__on_silence,
-            abort=lambda: abort_transport(websocket),
+            abort=lambda: abort_transport(websocket, self.__logger),
         )
 
     def __on_silence(self, delay: float) -> None:
@@ -789,6 +793,7 @@ class BfxWebSocketClient(Connection):
             lossless_financial_decode=self.__lossless_financial_decode,
             decimal_mode=self.__decimal_mode,
             packet_watchdog_delay=self.__packet_watchdog_delay,
+            logger=self.__logger,
         )
 
         self.__buckets[bucket] = asyncio.create_task(self.__supervise(bucket))

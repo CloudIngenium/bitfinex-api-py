@@ -78,8 +78,9 @@ class Client:
                 (heartbeats included) after which the connection is treated
                 as lost and reconnected exactly like a dropped socket. None
                 (the default) turns the watchdog off. See
-                `BfxWebSocketClient` for what is watched; keep it well
-                above Bitfinex's 15 s heartbeat (e.g. 60).
+                `BfxWebSocketClient` for what is watched; 60 or more is
+                recommended (Bitfinex heartbeats every ~15 s), and below 30
+                a WARNING is logged.
         """
         if nonce_provider is not None and not callable(nonce_provider):
             raise TypeError(

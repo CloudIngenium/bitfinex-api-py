@@ -1,19 +1,32 @@
 """Opt-in packet watchdog (G28): a connection that stops delivering frames is
 treated as lost.
 
-A frozen TCP connection (a NAT that dropped the flow, a half-open socket, an
-edge that stopped forwarding) can stay "open" for a long time without a
-single frame: no close frame, no error, nothing for the reconnect logic to
-react to. Bitfinex sends a heartbeat (`[CHANNEL_ID, "hb"]`) about every 15 s
-on every subscribed channel and on the account channel, so silence past a
-generous delay means the connection is dead. Port of `packetWDDelay` in
+What it does NOT need to cover: a dead TCP flow or a half-open socket. The
+client and every bucket call `websockets.asyncio.client.connect()` with its
+defaults, so websockets' own keepalive is on (`ping_interval=20`,
+`ping_timeout=20` in websockets 17.x): a peer that stops answering pings is
+turned into a dropped connection, and a reconnect, within about 40 s.
+
+What it covers is the narrower case keepalive cannot see: an
+application-level stall, where the TCP connection and the WebSocket pings
+still work but Bitfinex stops sending data and heartbeats. Bitfinex sends a
+heartbeat (`[CHANNEL_ID, "hb"]`) about every 15 s on every subscribed
+channel and on the account channel, so silence past a generous delay (60 s
+or more is recommended; below `_MIN_RECOMMENDED_DELAY` a WARNING is logged)
+means the connection is no longer serving. Port of `packetWDDelay` in
 bitfinex-api-node (`src/transports/ws2.ts`).
+
+Known unknown: whether Bitfinex keeps heartbeating during a maintenance
+window (info 20060 to 20061) is not confirmed. If it does not, a window
+longer than the delay makes the watchdog reconnect during maintenance.
 """
 
 import asyncio
+import logging
 import math
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Callable
+from logging import Logger
 from numbers import Real
 from typing import Any
 
@@ -24,12 +37,22 @@ _clock = time.monotonic
 
 _END = object()
 
+# Twice Bitfinex's ~15 s heartbeat interval. A shorter delay is accepted
+# but warned about: one late heartbeat is enough to reconnect a healthy
+# connection.
+_MIN_RECOMMENDED_DELAY = 30.0
 
-def validate_packet_watchdog_delay(delay: object) -> float | None:
+_LOGGER = logging.getLogger(__name__)
+
+
+def validate_packet_watchdog_delay(
+    delay: object, logger: Logger | None = None
+) -> float | None:
     """Return `delay` as seconds, or None (the watchdog is off).
 
     Raises TypeError for a non-number (a bool included) and ValueError for
-    zero, a negative number, NaN or infinity.
+    zero, a negative number, NaN or infinity. With a `logger`, a delay
+    below `_MIN_RECOMMENDED_DELAY` is accepted with a WARNING on it.
     """
     if delay is None:
         return None
@@ -46,6 +69,14 @@ def validate_packet_watchdog_delay(delay: object) -> float | None:
         raise ValueError(
             "packet_watchdog_delay must be a positive, finite number of "
             f"seconds, got {delay!r}."
+        )
+
+    if logger is not None and seconds < _MIN_RECOMMENDED_DELAY:
+        logger.warning(
+            f"packet_watchdog_delay={seconds:g}s is below the recommended "
+            f"minimum of {_MIN_RECOMMENDED_DELAY:g}s (twice Bitfinex's ~15 s "
+            "heartbeat): a healthy connection can be reconnected between "
+            "two heartbeats. 60 s or more is recommended."
         )
 
     return seconds
@@ -136,7 +167,7 @@ class WatchedFrames:
         return frame
 
 
-def abort_transport(websocket: Any) -> None:
+def abort_transport(websocket: Any, logger: Logger | None = None) -> None:
     """Drop the socket's TCP connection at once, if it has one.
 
     A dead connection never answers a close frame: without this the
@@ -145,3 +176,10 @@ def abort_transport(websocket: Any) -> None:
     """
     if (transport := getattr(websocket, "transport", None)) is not None:
         transport.abort()
+
+        return
+
+    (logger or _LOGGER).debug(
+        "Packet watchdog: the socket has no transport to abort; the close "
+        "that follows waits for its own timeout."
+    )
