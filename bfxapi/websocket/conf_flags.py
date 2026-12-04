@@ -1,6 +1,9 @@
 """The ``conf`` flags of the Bitfinex WebSocket API.
 
-Values are from https://docs.bitfinex.com/docs/ws-general (Configuration).
+TIMESTAMP, SEQ_ALL, OB_CHECKSUM and BULK_UPDATES are from
+https://docs.bitfinex.com/docs/ws-general (Configuration). DEC_S and TIME_S
+are not on that page: their values are the legacy flags of bitfinex-api-node
+(``WSv2.flags``). Both are refused by `resolve_conf_flags`.
 """
 
 from collections.abc import Iterable

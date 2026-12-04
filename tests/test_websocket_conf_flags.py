@@ -136,6 +136,46 @@ class TestExtraElementsAreIgnored:
         assert self.ee.emit.call_args[0][0] == "checksum"
         assert self.ee.emit.call_args[0][2] == 12345
 
+    def test_book_update_and_snapshot_with_timestamp(self):
+        sub = {
+            "channel": "book",
+            "sub_id": "a",
+            "symbol": "tBTCUSD",
+            "prec": "P0",
+        }
+
+        self.handler.handle(sub, [[100.0, 2, 1.5], 1700000000000])
+        name, _, value = self.ee.emit.call_args[0]
+        assert name == "t_book_update"
+        assert value.price == 100.0
+
+        self.handler.handle(
+            sub, [[[100.0, 2, 1.5], [101.0, 1, -0.5]], 1700000000000]
+        )
+        name, _, value = self.ee.emit.call_args[0]
+        assert name == "t_book_snapshot"
+        assert len(value) == 2
+
+    def test_raw_book_update_and_snapshot_with_timestamp(self):
+        sub = {
+            "channel": "book",
+            "sub_id": "a",
+            "symbol": "tBTCUSD",
+            "prec": "R0",
+        }
+
+        self.handler.handle(sub, [[555, 100.0, 1.5], 1700000000000])
+        name, _, value = self.ee.emit.call_args[0]
+        assert name == "t_raw_book_update"
+        assert value.order_id == 555
+
+        self.handler.handle(
+            sub, [[[555, 100.0, 1.5], [556, 101.0, -0.5]], 1700000000000]
+        )
+        name, _, value = self.ee.emit.call_args[0]
+        assert name == "t_raw_book_snapshot"
+        assert len(value) == 2
+
     async def test_frame_with_extra_elements_reaches_the_event(self, connect):
         bucket, _, captured = make_bucket(conf_flags=WsConfFlag.SEQ_ALL)
         connect(
