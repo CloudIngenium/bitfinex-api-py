@@ -5,8 +5,9 @@ Typing a short, null, dict or string stream on the account channel (`on`,
 the handler, past the receive loop, and close the authenticated socket. A bad
 record is now skipped with a WARNING; a snapshot with a bad item is dropped
 whole with an ERROR (a partial snapshot would make a live order, offer,
-credit, loan, position or wallet look absent). Well-formed frames type and
-emit exactly as before.
+credit, loan, position or wallet look absent) and signalled by a payload-free
+`snapshot-dropped` event, since Bitfinex will not re-send it on this
+connection. Well-formed frames type and emit exactly as before.
 """
 
 import json
@@ -17,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from bfxapi.types import dataclasses, serializers
+from bfxapi.websocket import SnapshotDropped
 from bfxapi.websocket._client.bfx_websocket_client import BfxWebSocketClient
 from bfxapi.websocket._handlers import AuthEventsHandler
 
@@ -131,8 +133,13 @@ class TestWellFormedUnchanged:
 
         emitter.emit.assert_called_once_with(_SNAPSHOT[abbr][0], [])
 
-    def test_unwrapped_single_record_on_a_snapshot_event(self):
-        # Not what Bitfinex sends, but the old shape test typed it: kept.
+    def test_unwrapped_record_without_list_fields_on_a_snapshot_event(self):
+        """Not what Bitfinex sends, but the old shape test typed it: kept.
+
+        Only while no field is a list: an unwrapped record holding a list
+        field reads as a snapshot of bad items and is dropped (see
+        `TestSnapshotMalformed.test_unwrapped_record_with_a_list_field`).
+        """
         handler, emitter = _handler()
 
         handler.handle("os", _record(serializers.Order))
@@ -140,6 +147,36 @@ class TestWellFormedUnchanged:
         name, data = emitter.emit.call_args[0]
         assert name == "order_snapshot"
         assert isinstance(data, dataclasses.Order)
+
+    @pytest.mark.parametrize("abbr", sorted(_SINGLE))
+    def test_extra_trailing_fields_single_record(self, abbr):
+        # Bitfinex appends fields to existing layouts: a longer record types
+        # exactly as its required prefix did.
+        event, serializer = _SINGLE[abbr]
+        handler, emitter = _handler()
+        longer = [*_record(serializer), "x", 7, None]
+
+        handler.handle(abbr, longer)
+
+        name, data = emitter.emit.call_args[0]
+        assert name == event
+        assert _same(data, serializer.parse(*longer))
+        assert _same(data, serializer.parse(*_record(serializer)))
+
+    @pytest.mark.parametrize("abbr", sorted(_SNAPSHOT))
+    def test_extra_trailing_fields_snapshot(self, abbr):
+        event, serializer = _SNAPSHOT[abbr]
+        handler, emitter = _handler()
+        longer = [*_record(serializer), "x", 7, None]
+
+        handler.handle(abbr, [longer, _record(serializer)])
+
+        emitter.emit.assert_called_once()
+        name, data = emitter.emit.call_args[0]
+        assert name == event
+        expected = serializer.parse(*_record(serializer))
+        assert len(data) == 2
+        assert all(_same(d, expected) for d in data)
 
     def test_margin_info_base(self):
         # Flat layout: two top-level items, six fields after flattening.
@@ -211,6 +248,8 @@ class TestSingleRecordMalformed:
         emitter.emit.assert_not_called()
         message = _only_record(caplog, logging.WARNING, event)
         assert serializer.name in message
+        cause = "not a list" if not isinstance(stream, list) else "short"
+        assert f"cause: {cause}" in message
 
     def test_batched_records_keep_the_good_ones(self, caplog):
         # A list of records on a non-snapshot event (the old shape test
@@ -249,21 +288,69 @@ class TestSingleRecordMalformed:
             handler.handle("wu", _record(serializers.Wallet))
 
         emitter.emit.assert_not_called()
-        _only_record(caplog, logging.WARNING, "wallet_update")
+        message = _only_record(caplog, logging.WARNING, "wallet_update")
+        # The exception's class, never its message (it could quote a field).
+        assert "cause: TypeError" in message
+        assert "bad field" not in message
+
+
+def _dropped(emitter) -> SnapshotDropped:
+    """The one thing emitted: a `snapshot-dropped` with no account data."""
+    emitter.emit.assert_called_once()
+    name, payload = emitter.emit.call_args[0]
+    assert name == "snapshot-dropped"
+    assert isinstance(payload, SnapshotDropped)
+    assert _SECRET not in repr(payload)
+    return payload
 
 
 class TestSnapshotMalformed:
     @pytest.mark.parametrize("abbr", sorted(_SNAPSHOT))
     @pytest.mark.parametrize("stream", _NOT_A_LIST)
-    def test_not_a_list_skipped_with_a_warning(self, abbr, stream, caplog):
+    def test_not_a_list_is_dropped(self, abbr, stream, caplog):
         event, _serializer = _SNAPSHOT[abbr]
         handler, emitter = _handler()
 
         with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
             handler.handle(abbr, stream)
 
-        emitter.emit.assert_not_called()
-        _only_record(caplog, logging.WARNING, event)
+        assert _dropped(emitter) == SnapshotDropped(
+            snapshot=abbr, event=event, items=None, skipped=None
+        )
+        message = _only_record(caplog, logging.ERROR, event)
+        assert "cause: not a list" in message
+
+    def test_unwrapped_record_with_a_list_field(self, caplog):
+        # Its fields read as snapshot items: dropped, never typed.
+        handler, emitter = _handler()
+        record = _record(serializers.Order)
+        record[-1] = [_SECRET]
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+            handler.handle("os", record)
+
+        dropped = _dropped(emitter)
+        assert (dropped.snapshot, dropped.items) == ("os", len(record))
+        _only_record(caplog, logging.ERROR, "order_snapshot")
+
+    def test_unwrapped_record_that_fits_but_fails_to_type(
+        self, caplog, monkeypatch
+    ):
+        handler, emitter = _handler()
+
+        def _boom(*_values):
+            raise KeyError("bad field")
+
+        monkeypatch.setattr(serializers.Order, "parse", _boom)
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+            handler.handle("os", _record(serializers.Order))
+
+        assert _dropped(emitter) == SnapshotDropped(
+            snapshot="os", event="order_snapshot", items=1, skipped=1
+        )
+        message = _only_record(caplog, logging.ERROR, "order_snapshot")
+        assert "cause: KeyError" in message
 
     @pytest.mark.parametrize("abbr", sorted(_SNAPSHOT))
     @pytest.mark.parametrize(
@@ -278,10 +365,14 @@ class TestSnapshotMalformed:
                 abbr, [_record(serializer), bad, _record(serializer)]
             )
 
-        emitter.emit.assert_not_called()
+        assert _dropped(emitter) == SnapshotDropped(
+            snapshot=abbr, event=event, items=3, skipped=1
+        )
         message = _only_record(caplog, logging.ERROR, event)
         assert "1 of 3" in message
         assert serializer.name in message
+        cause = "short" if isinstance(bad, list) else "not a list"
+        assert f"cause: {cause}" in message
 
     @pytest.mark.parametrize("abbr", sorted(_SNAPSHOT))
     @pytest.mark.parametrize("stream", [[None], [[_SECRET]], [["exchange"]]])
@@ -292,8 +383,21 @@ class TestSnapshotMalformed:
         with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
             handler.handle(abbr, stream)
 
-        emitter.emit.assert_not_called()
+        assert _dropped(emitter) == SnapshotDropped(
+            snapshot=abbr, event=event, items=1, skipped=1
+        )
         _only_record(caplog, logging.ERROR, event)
+
+    def test_signal_listener_exception_still_propagates(self):
+        # snapshot-dropped is emitted outside the parse guard too.
+        handler, emitter = _handler()
+        emitter.emit.side_effect = TypeError("listener bug")
+
+        with pytest.raises(TypeError, match="listener bug"):
+            handler.handle("fcs", [[1]])
+
+        with pytest.raises(TypeError, match="listener bug"):
+            handler.handle("fls", None)
 
 
 class TestFlatMalformed:
@@ -343,7 +447,8 @@ class TestFlatMalformed:
             handler.handle("miu", ["base", 1.0, 2.0, 3.0, 4.0, nested])
 
         emitter.emit.assert_not_called()
-        _only_record(caplog, logging.WARNING, "base_margin_info")
+        message = _only_record(caplog, logging.WARNING, "base_margin_info")
+        assert "cause: RecursionError" in message
 
 
 def _client() -> tuple[BfxWebSocketClient, list]:
@@ -362,6 +467,8 @@ def _client() -> tuple[BfxWebSocketClient, list]:
         "wallet_snapshot",
         "base_margin_info",
         "balance_update",
+        # Accepted by the client's event-name check, like any other event.
+        "snapshot-dropped",
     ):
         client.on(event, partial(_capture, event))
 
@@ -396,7 +503,19 @@ class TestReceiveLoop:
 
         await client.start()
 
-        assert [e[0] for e in captured] == ["balance_update"]
+        if frame[0] in _SNAPSHOT:
+            assert [e[0] for e in captured] == [
+                "snapshot-dropped",
+                "balance_update",
+            ]
+            dropped = captured[0][1]
+            assert isinstance(dropped, SnapshotDropped)
+            assert (dropped.snapshot, dropped.event) == (
+                frame[0],
+                _SNAPSHOT[frame[0]][0],
+            )
+        else:
+            assert [e[0] for e in captured] == ["balance_update"]
 
     async def test_loop_survives_all_of_them_in_a_row(self, connect_each):
         connect_each(
@@ -415,11 +534,22 @@ class TestReceiveLoop:
 
         await client.start()
 
+        # ws, os and fcs were dropped: one signal each, in frame order.
         assert [e[0] for e in captured] == [
+            "snapshot-dropped",
+            "snapshot-dropped",
+            "snapshot-dropped",
             "funding_offer_snapshot",
             "base_margin_info",
             "balance_update",
         ]
-        offers = captured[0][1]
+        assert [e[1].snapshot for e in captured[:3]] == ["ws", "os", "fcs"]
+        assert captured[2][1] == SnapshotDropped(
+            snapshot="fcs",
+            event="funding_credit_snapshot",
+            items=2,
+            skipped=1,
+        )
+        offers = captured[3][1]
         assert len(offers) == 2
         assert all(isinstance(o, dataclasses.FundingOffer) for o in offers)
