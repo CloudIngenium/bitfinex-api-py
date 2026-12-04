@@ -65,7 +65,12 @@ def _ws_positions(client: Client, abbreviation: str, body: str) -> list[Any]:
     frame = json.loads(f'[0,"{abbreviation}",{body}]', **options)
     observed: list[Any] = []
     emitter = EventEmitter()
-    for event in ("position_snapshot", "position_update", "position_new"):
+    for event in (
+        "position_snapshot",
+        "position_update",
+        "position_new",
+        "position_close",
+    ):
         emitter.on(event, observed.append)
     AuthEventsHandler(
         emitter, decimal_mode=client.wss._BfxWebSocketClient__decimal_mode
@@ -82,10 +87,11 @@ def test_rest_positions_keep_null_as_none(mode):
     _assert_nulls_kept(positions[0])
 
 
+@pytest.mark.parametrize("abbreviation", ["pn", "pu", "pc"])
 @pytest.mark.parametrize("mode", list(_MODES))
-def test_ws_position_update_keeps_null_as_none(mode):
+def test_ws_position_event_keeps_null_as_none(mode, abbreviation):
     client = Client(**_MODES[mode])
-    observed = _ws_positions(client, "pu", _ROW)
+    observed = _ws_positions(client, abbreviation, _ROW)
     assert len(observed) == 1
     _assert_nulls_kept(observed[0])
 

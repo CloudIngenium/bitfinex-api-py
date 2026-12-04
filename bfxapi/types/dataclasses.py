@@ -318,6 +318,8 @@ class Position(_Type):
     None means "unknown", never zero: carry the last known value forward,
     or request a ``calc`` (``position_<SYMBOL>``), before any P/L or risk
     arithmetic. Reading None as 0 erases the position's P/L.
+    ``leverage`` is documented for derivative positions only: on a margin
+    position it may stay None on every update.
     """
 
     symbol: str
