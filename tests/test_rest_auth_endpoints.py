@@ -377,7 +377,10 @@ class TestOrders:
         ep, mock_m = _make_endpoint()
         mock_m.post.return_value = [_ORDER]
         result = ep.get_orders()
-        mock_m.post.assert_called_once_with("auth/r/orders", body={"id": None})
+        mock_m.post.assert_called_once_with(
+            "auth/r/orders",
+            body={"id": None, "gid": None, "cid": None, "cid_date": None},
+        )
         assert len(result) == 1
         assert isinstance(result[0], Order)
         assert result[0].id == 1234567
@@ -387,9 +390,11 @@ class TestOrders:
     def test_get_orders_with_symbol(self):
         ep, mock_m = _make_endpoint()
         mock_m.post.return_value = [_ORDER]
+        # A digit-string id is still accepted; it goes out as an int.
         result = ep.get_orders(symbol="tBTCUSD", ids=["1234567"])
         mock_m.post.assert_called_once_with(
-            "auth/r/orders/tBTCUSD", body={"id": ["1234567"]}
+            "auth/r/orders/tBTCUSD",
+            body={"id": [1234567], "gid": None, "cid": None, "cid_date": None},
         )
         assert result[0].price == 30000.0
         assert result[0].order_type == "EXCHANGE LIMIT"

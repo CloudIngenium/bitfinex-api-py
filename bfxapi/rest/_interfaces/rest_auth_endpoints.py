@@ -1,4 +1,5 @@
 import dataclasses
+import datetime
 import re
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal, InvalidOperation
@@ -173,6 +174,156 @@ def _check_path_id(name: str, value: Any) -> None:
         raise RequestParameterError(
             f"{name} must match {_PATH_ID.pattern}, got {value!r}"
         )
+
+
+_DIGITS = re.compile(r"[0-9]+")
+
+# Order and position ids are int64; ``user_id_dst`` is an int32
+# (rest-auth-transfer).
+_INT64_MAX = 2**63 - 1
+_INT32_MAX = 2**31 - 1
+
+
+def _positive_int(name: str, value: Any, *, maximum: int = _INT64_MAX) -> int:
+    """``value`` as an int: a positive int (not a bool) or a string of
+    ASCII digits naming one, at most ``maximum``.
+
+    Raises RequestParameterError otherwise, before anything is sent.
+    """
+    number: int | None = None
+    if isinstance(value, int) and not isinstance(value, bool):
+        number = value
+    elif isinstance(value, str) and _DIGITS.fullmatch(value):
+        number = int(value)
+    if number is None or not 0 < number <= maximum:
+        raise RequestParameterError(
+            f"{name} must be a positive integer, got {value!r}"
+        )
+    return number
+
+
+def _order_ids(ids: Sequence[int | str]) -> list[int]:
+    """Order ids as the int64 array Bitfinex documents for ``id``.
+
+    An empty list raises: Bitfinex may read ``"id": []`` as no filter and
+    answer with every active order, the opposite of what was asked.
+    """
+    if isinstance(ids, str | bytes) or not isinstance(ids, Sequence):
+        raise RequestParameterError(
+            f"ids must be a list of order ids, got {type(ids).__name__}"
+        )
+    if len(ids) == 0:
+        raise RequestParameterError(
+            "ids must name at least one order id; pass None for every order"
+        )
+    return [_positive_int(f"ids[{i}]", value) for i, value in enumerate(ids)]
+
+
+def _with_position_id(body: dict[str, Any], id: Any) -> dict[str, Any]:
+    """``body`` plus the position ``id`` as an int, when one is given:
+    without one the body is the one sent before ``id`` was supported."""
+    if id is None:
+        return body
+    return {**body, "id": _positive_int("id", id)}
+
+
+# A Bitfinex cid date: the UTC day the cid was set on.
+_CID_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _check_cid_date(cid_date: Any) -> None:
+    """Raise RequestParameterError unless ``cid_date`` is ``YYYY-MM-DD``
+    and a real calendar date (``2026-02-30`` is refused)."""
+    if not (isinstance(cid_date, str) and _CID_DATE.fullmatch(cid_date)):
+        raise RequestParameterError(
+            f"cid_date must be YYYY-MM-DD, got {cid_date!r}"
+        )
+    try:
+        datetime.date.fromisoformat(cid_date)
+    except ValueError:
+        raise RequestParameterError(
+            f"cid_date must be a real calendar date, got {cid_date!r}"
+        ) from None
+
+
+_EMAIL = re.compile(r"[^\s@]+@[^\s@]+")
+
+_OTP = re.compile(r"[0-9]{6}")
+
+
+def _transfer_destination(
+    email_dst: str | None,
+    user_id_dst: int | str | None,
+    tfa_token: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """The body keys of a transfer to another account; {} for none.
+
+    Mirrors bfx-api-node-rest's ``transfer`` (G7): ``email_dst`` is an
+    email address, ``user_id_dst`` a positive int32, the two are mutually
+    exclusive (the docs do not say which wins, and the destination of a
+    money move must be unambiguous), and ``tfa_token`` only goes with one
+    of them, shaped ``{"method": "otp", "token": "<6 digits>"}`` or
+    ``{"method": "u2f", "response": {...}}``. No message echoes the email
+    or a token value.
+    """
+    extra: dict[str, Any] = {}
+    if email_dst is not None:
+        value: object = email_dst
+        if not isinstance(value, str) or not _EMAIL.fullmatch(value.strip()):
+            got = (
+                "a string that is not one"
+                if isinstance(value, str)
+                else type(value).__name__
+            )
+            raise RequestParameterError(
+                "email_dst must be an email address (the destination sub- "
+                f"or master-account), got {got}"
+            )
+        extra["email_dst"] = value.strip()
+    if user_id_dst is not None:
+        extra["user_id_dst"] = _positive_int(
+            "user_id_dst", user_id_dst, maximum=_INT32_MAX
+        )
+    if email_dst is not None and user_id_dst is not None:
+        raise RequestParameterError(
+            "email_dst and user_id_dst are mutually exclusive; pass only "
+            "one destination account"
+        )
+    if tfa_token is None:
+        return extra
+    if not extra:
+        raise RequestParameterError(
+            "tfa_token applies only to a transfer to another account "
+            "(email_dst or user_id_dst)"
+        )
+    token: object = tfa_token
+    if not isinstance(token, Mapping):
+        raise RequestParameterError(
+            "tfa_token must be a mapping {'method': 'otp', 'token': ...} "
+            "or {'method': 'u2f', 'response': {...}}"
+        )
+    method = token.get("method")
+    if method == "otp":
+        otp = token.get("token")
+        if not isinstance(otp, str) or not _OTP.fullmatch(otp):
+            raise RequestParameterError(
+                "tfa_token['token'] must be the 6-digit OTP as a string "
+                "when method is 'otp'"
+            )
+    elif method == "u2f":
+        if not isinstance(token.get("response"), Mapping):
+            raise RequestParameterError(
+                "tfa_token['response'] must be the WebAuthn assertion "
+                "mapping when method is 'u2f'"
+            )
+    else:
+        raise RequestParameterError(
+            "tfa_token['method'] must be 'otp' or 'u2f'"
+        )
+    # Plain JSON: the nested assertion goes out as given, not through the
+    # order-field encoding (which drops None and turns bools into 1/0).
+    extra["tfaToken"] = _PlainJSON(dict(token))
+    return extra
 
 
 class RestAuthEndpoints(Interface):
@@ -445,16 +596,60 @@ class RestAuthEndpoints(Interface):
         ]
 
     def get_orders(
-        self, *, symbol: str | None = None, ids: list[str] | None = None
+        self,
+        *,
+        symbol: str | None = None,
+        ids: Sequence[int | str] | None = None,
+        gid: int | str | None = None,
+        cid: int | str | None = None,
+        cid_date: str | None = None,
     ) -> list[Order]:
+        """Active orders, optionally narrowed to one pair, some order ids,
+        a group id, or a client id.
+
+        Args:
+            symbol: Requests ``auth/r/orders/{symbol}``; None for every pair.
+            ids: Order ids (``id``, an int64 array). Ints are the documented
+                type; strings of digits (``"1234567"``) are still accepted,
+                as the old ``list[str]`` annotation invited, and are sent
+                as JSON numbers. An empty list raises (pass None for every
+                order). Anything else raises.
+            gid: Group id filter: a positive int, or a digit string sent
+                as a number.
+            cid: Client id filter, checked like ``gid``; Bitfinex needs
+                ``cid_date`` with it.
+            cid_date: The cid's UTC day, ``YYYY-MM-DD`` and a real calendar
+                date; only with ``cid``.
+
+        Raises:
+            RequestParameterError: an empty ``ids``, an id, ``gid`` or
+                ``cid`` that is not a positive integer, ``cid`` without
+                ``cid_date`` (or the reverse), or a ``cid_date`` not shaped
+                ``YYYY-MM-DD`` or not a real date; nothing is sent.
+
+        https://docs.bitfinex.com/reference/rest-auth-retrieve-orders
+        """
+        if (cid is None) != (cid_date is None):
+            raise RequestParameterError(
+                "cid and cid_date go together: Bitfinex filters by client "
+                "id only with the cid's date"
+            )
+        if cid_date is not None:
+            _check_cid_date(cid_date)
         if symbol is None:
             endpoint = "auth/r/orders"
         else:
             endpoint = f"auth/r/orders/{symbol}"
 
+        body = {
+            "id": None if ids is None else _order_ids(ids),
+            "gid": None if gid is None else _positive_int("gid", gid),
+            "cid": None if cid is None else _positive_int("cid", cid),
+            "cid_date": cid_date,
+        }
         return [
             serializers.Order.parse(*sub_data)
-            for sub_data in self._m.post(endpoint, body={"id": ids})
+            for sub_data in self._m.post(endpoint, body=body)
         ]
 
     def submit_order(
@@ -785,14 +980,22 @@ class RestAuthEndpoints(Interface):
         start: str | None = None,
         end: str | None = None,
         limit: int | None = None,
+        id: int | str | None = None,
     ) -> list[PositionHistory]:
+        """Closed positions; ``limit`` max 100.
+
+        ``id``: one position id (an int, or a string of digits), sent as a
+        number and only when given; anything else raises
+        RequestParameterError before the request.
+        https://docs.bitfinex.com/reference/rest-auth-positions-hist
+        """
         limit = clamp_limit("get_positions_history", limit)
+        body = _with_position_id(
+            {"start": start, "end": end, "limit": limit}, id
+        )
         return [
             serializers.PositionHistory.parse(*sub_data)
-            for sub_data in self._m.post(
-                "auth/r/positions/hist",
-                body={"start": start, "end": end, "limit": limit},
-            )
+            for sub_data in self._m.post("auth/r/positions/hist", body=body)
         ]
 
     def get_positions_snapshot(
@@ -801,14 +1004,22 @@ class RestAuthEndpoints(Interface):
         start: str | None = None,
         end: str | None = None,
         limit: int | None = None,
+        id: int | str | None = None,
     ) -> list[PositionSnapshot]:
+        """Active positions as of a past time; ``limit`` max 500.
+
+        ``id``: one position id (an int, or a string of digits), sent as a
+        number and only when given; anything else raises
+        RequestParameterError before the request.
+        https://docs.bitfinex.com/reference/rest-auth-positions-snap
+        """
         limit = clamp_limit("get_positions_snapshot", limit)
+        body = _with_position_id(
+            {"start": start, "end": end, "limit": limit}, id
+        )
         return [
             serializers.PositionSnapshot.parse(*sub_data)
-            for sub_data in self._m.post(
-                "auth/r/positions/snap",
-                body={"start": start, "end": end, "limit": limit},
-            )
+            for sub_data in self._m.post("auth/r/positions/snap", body=body)
         ]
 
     def get_positions_audit(
@@ -1091,13 +1302,46 @@ class RestAuthEndpoints(Interface):
         currency: str,
         currency_to: str,
         amount: str | float | Decimal,
+        *,
+        email_dst: str | None = None,
+        user_id_dst: int | str | None = None,
+        tfa_token: Mapping[str, Any] | None = None,
     ) -> Notification[Transfer]:
-        body = {
+        """Move ``amount`` between wallets, or to another account.
+
+        Args:
+            email_dst: Send to the sub- or master-account with this email
+                address (``email_dst``, trimmed; only when given).
+            user_id_dst: Send to the sub- or master-account with this user
+                id (``user_id_dst``, a positive int32; an int or a string
+                of digits, sent as a number). Pass ``email_dst`` or
+                ``user_id_dst``, never both.
+            tfa_token: 2FA for a transfer to another account, sent as the
+                ``tfaToken`` field. Bitfinex requires it when the client
+                authenticates with an auth token instead of an API key:
+                ``{"method": "otp", "token": "123456"}`` or
+                ``{"method": "u2f", "response": {...}}``. Sent as given
+                (plain JSON), never logged.
+
+        With none of the three the body is the one sent before they existed.
+
+        Raises:
+            RequestParameterError: a malformed ``email_dst`` or
+                ``user_id_dst``, both of them, a ``tfa_token`` without a
+                destination account, or one of the wrong shape; nothing is
+                sent and no message echoes the email or the token.
+            RefusedWriteError: Bitfinex answered with an ERROR/FAILURE
+                notification (per ``refused_writes``).
+
+        https://docs.bitfinex.com/reference/rest-auth-transfer
+        """
+        body: dict[str, Any] = {
             "from": from_wallet,
             "to": to_wallet,
             "currency": currency,
             "currency_to": currency_to,
             "amount": amount,
+            **_transfer_destination(email_dst, user_id_dst, tfa_token),
         }
 
         return _Notification[Transfer](serializers.Transfer).parse(
