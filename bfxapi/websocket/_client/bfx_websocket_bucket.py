@@ -2,7 +2,7 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Iterable
 from logging import Logger
 from typing import Any, cast
 
@@ -15,6 +15,7 @@ from bfxapi._utils.financial_json import financial_decode_options
 from bfxapi._utils.json_decoder import JSONDecoder
 from bfxapi.websocket._connection import Connection
 from bfxapi.websocket._handlers import PublicChannelsHandler
+from bfxapi.websocket.conf_flags import resolve_conf_flags
 from bfxapi.websocket.exceptions import SubscriptionRejectedError
 from bfxapi.websocket.order_book import ManagedOrderBook
 from bfxapi.websocket.subscriptions import Subscription
@@ -24,8 +25,6 @@ from .packet_watchdog import (
     abort_transport,
     validate_packet_watchdog_delay,
 )
-
-_CHECKSUM_FLAG_VALUE = 131_072
 
 _SERVICE_RESTART = 1012
 
@@ -79,8 +78,10 @@ class BfxWebSocketBucket(Connection):
         decimal_mode: bool | None = None,
         packet_watchdog_delay: float | None = None,
         manage_order_books: bool = False,
+        conf_flags: Iterable[int] | int | None = None,
         logger: Logger = _DEFAULT_LOGGER,
     ) -> None:
+        self.__conf_flags = resolve_conf_flags(conf_flags)
         self.__packet_watchdog_delay = validate_packet_watchdog_delay(
             packet_watchdog_delay
         )
@@ -317,11 +318,11 @@ class BfxWebSocketBucket(Connection):
         for pending in list(self.__pendings):
             await self._websocket.send(message=json.dumps(pending))
 
-        await self.__set_config([_CHECKSUM_FLAG_VALUE])
+        await self.__set_config(self.__conf_flags)
 
-    async def __set_config(self, flags: list[int]) -> None:
+    async def __set_config(self, flags: int) -> None:
         await self._websocket.send(
-            json.dumps({"event": "conf", "flags": sum(flags)})
+            json.dumps({"event": "conf", "flags": flags})
         )
 
     @Connection._require_websocket_connection  # type: ignore[arg-type]

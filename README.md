@@ -350,6 +350,17 @@ The debounce matters: `checksum-mismatch` fires on every checksum that disagrees
 - **Standalone:** `bfxapi.websocket.ManagedOrderBook(symbol, prec)` can be fed by hand (`snapshot(entries)`, `update(entry)`, `verify(cs)` returns `None` or a `ChecksumMismatch`). Entries may hold wire text (`str`); they are ordered by their numeric value and hashed as written.
 - **Limits:** **funding books (`f...`, any precision) are not managed**: a WARNING says so once per subscription, no `checksum-mismatch` fires for them, and `ManagedOrderBook("fUSD")` raises `ValueError`. Bitfinex does not document the funding checksum layout, and the one inferred from live frames (`rate:amount`, levels keyed by rate and period) failed review against more live data. On `P4` books, a bid and an ask at the same rate and period collapse into one level (0/9 and 0/15 checksums matched). Levels at an equal rate that an update inserts land in an order the book cannot predict (12 of 13 such checksums mismatched). Only snapshot-only ties had matched. `resubscribe` keeps the `sub_id`, and `t_book_snapshot` fires once per `sub_id`, so a resync rebuilds the managed book but does not re-emit the snapshot event.
 
+## Extra `conf` flags (timestamps, sequence numbers)
+
+The checksum flag is always sent. `conf_flags` (on `Client` or `BfxWebSocketClient`) adds more to the same `conf` message of every public connection and reconnection:
+```python
+from bfxapi import Client
+from bfxapi.websocket import WsConfFlag
+
+bfx = Client(conf_flags=[WsConfFlag.TIMESTAMP, WsConfFlag.SEQ_ALL])
+```
+Without it the payload is unchanged (`flags: 131072`). Only `TIMESTAMP` and `SEQ_ALL` are accepted: they append elements after the data, which the handlers ignore (the timestamp and sequence number are not exposed as event fields). `BULK_UPDATES` (several book entries per message, which the book handlers would read as a snapshot), `DEC_S` and `TIME_S` (numbers and dates as strings) change the message shape, so they raise `ValueError`.
+
 ## Positions: `None` means "not recalculated yet"
 
 A `Position` (REST `get_positions`, WS `position_snapshot`/`position_new`/`position_update`/`position_close`) may carry `pl`, `pl_perc`, `price_liq` and `leverage` as `None`. \
