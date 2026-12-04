@@ -6,6 +6,7 @@ from bfxapi._utils.json_encoder import _NonFiniteNumber, _plain_decimal
 from bfxapi.rest._interface import Interface
 from bfxapi.rest._limits import _PACKAGE_DIR, clamp_limit
 from bfxapi.rest.exceptions import (
+    EmptyCalcReplyWarning,
     EmptyLastReplyError,
     IgnoredLastParamWarning,
     NonFiniteNumberError,
@@ -117,6 +118,23 @@ def _last_row(path: str, data: Any) -> list[Any]:
             raw=data,
         )
     return data
+
+
+def _warn_nothing_filled(symbol: str, filled: Any) -> None:
+    """Warn when ``calc/trade/avg`` filled nothing.
+
+    Bitfinex answers ``[0, 0]`` with HTTP 200 for an unknown symbol
+    (checked 2026-12-04 with ``tNOPEXX`` and ``fNOPE``) or a book with
+    nothing to fill; the average it carries is not usable.
+    """
+    if filled == 0:
+        warnings.warn(
+            f"calc/trade/avg: Bitfinex filled nothing for {symbol!r} (an "
+            f"unknown symbol, or an empty book); the average is not usable",
+            EmptyCalcReplyWarning,
+            stacklevel=2,
+            skip_file_prefixes=(_PACKAGE_DIR,),
+        )
 
 
 def _warn_ignored_last_params(method: str, params: dict[str, Any]) -> None:
@@ -577,9 +595,16 @@ class RestPublicEndpoints(Interface):
         *,
         price_limit: str | float | Decimal | None = None,
     ) -> TradingMarketAveragePrice:
+        """Average execution price for a market order of ``amount``.
+
+        ``amount`` in the result is the part the book can fill, which can be
+        less than asked. Bitfinex answers ``[0, 0]`` (HTTP 200) for an
+        unknown symbol or an empty book; that warns
+        (`EmptyCalcReplyWarning`), and ``price_avg`` is then not a price.
+        """
         # The docs send these as query-string params, and name the price
         # cap `rate_limit` for trading pairs too.
-        return serializers.TradingMarketAveragePrice.parse(
+        result = serializers.TradingMarketAveragePrice.parse(
             *self._m.post(
                 "calc/trade/avg",
                 params=_query(
@@ -587,6 +612,8 @@ class RestPublicEndpoints(Interface):
                 ),
             )
         )
+        _warn_nothing_filled(symbol, result.amount)
+        return result
 
     def get_funding_market_average_price(
         self,
@@ -596,7 +623,11 @@ class RestPublicEndpoints(Interface):
         *,
         rate_limit: str | float | Decimal | None = None,
     ) -> FundingMarketAveragePrice:
-        return serializers.FundingMarketAveragePrice.parse(
+        """Average rate for a funding order of ``amount``; as
+        :meth:`get_trading_market_average_price`, a ``[0, 0]`` answer
+        (unknown currency or empty book) warns (`EmptyCalcReplyWarning`) and
+        ``rate_avg`` is then not a rate."""
+        result = serializers.FundingMarketAveragePrice.parse(
             *self._m.post(
                 "calc/trade/avg",
                 params=_query(
@@ -607,11 +638,30 @@ class RestPublicEndpoints(Interface):
                 ),
             )
         )
+        _warn_nothing_filled(symbol, result.amount)
+        return result
 
     def get_fx_rate(self, ccy1: str, ccy2: str) -> FxRate:
-        return serializers.FxRate.parse(
+        """Exchange rate from ``ccy1`` to ``ccy2``.
+
+        Currency codes are case-sensitive (``"BTC"``, not ``"btc"``).
+        Bitfinex answers ``[null]`` (HTTP 200) for an unknown or
+        lowercase code; that warns (`EmptyCalcReplyWarning`) and
+        ``current_rate`` is ``None``, although it is typed ``float``.
+        """
+        result = serializers.FxRate.parse(
             *self._m.post("calc/fx", body={"ccy1": ccy1, "ccy2": ccy2})
         )
+        if result.current_rate is None:
+            warnings.warn(
+                f"calc/fx: Bitfinex returned no rate for {ccy1!r} -> "
+                f"{ccy2!r} (an unknown currency, or a lowercase code: codes "
+                f"are case-sensitive); current_rate is None",
+                EmptyCalcReplyWarning,
+                stacklevel=2,
+                skip_file_prefixes=(_PACKAGE_DIR,),
+            )
+        return result
 
     def get_vasps(self) -> list[Vasp]:
         """Virtual asset service providers known to Bitfinex.
