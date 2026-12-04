@@ -1,4 +1,4 @@
-"""G71: a ``/last`` section answering ``null`` raises UnexpectedReplyError.
+"""G71: a ``/last`` section answering ``null`` raises EmptyLastReplyError.
 G76: decimal mode keeps DerivativesStatus.next_funding_step an int.
 
 Recorded 2026-12-04 against api-pub.bitfinex.com: an unknown or empty key
@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from bfxapi import EmptyLastReplyError
 from bfxapi.rest._interfaces.rest_public_endpoints import RestPublicEndpoints
 from bfxapi.rest.exceptions import UnexpectedReplyError
 from bfxapi.types import serializers
@@ -42,16 +43,30 @@ CALLS = [
 ]
 
 
+@pytest.mark.parametrize("reply", [None, []])
 @pytest.mark.parametrize(("method", "args", "path"), CALLS)
-def test_null_reply_raises_unexpected_reply_error(method, args, path):
-    ep = _endpoint(None)
-    with pytest.raises(UnexpectedReplyError) as info:
+def test_empty_reply_raises_empty_last_reply_error(method, args, path, reply):
+    ep = _endpoint(reply)
+    with pytest.raises(EmptyLastReplyError) as info:
         getattr(ep, method)(*args)
     assert path in str(info.value)
     assert "unknown or empty key" in str(info.value)
-    assert info.value.raw is None
-    # Still a ValueError, so a broad `except ValueError` catches it.
+    assert info.value.raw == reply
+    # Still the TypeError unpacking null raised before (exceptions.py
+    # compatibility contract), and an UnexpectedReplyError / ValueError.
+    assert isinstance(info.value, TypeError)
+    assert isinstance(info.value, UnexpectedReplyError)
     assert isinstance(info.value, ValueError)
+
+
+def test_old_except_type_error_still_catches():
+    ep = _endpoint(None)
+    try:
+        ep.get_candles_last("tNOPEXX")
+    except TypeError:
+        pass
+    else:  # pragma: no cover
+        pytest.fail("expected a TypeError")
 
 
 @pytest.mark.parametrize(("method", "args", "path"), CALLS)
@@ -59,13 +74,14 @@ def test_non_list_reply_raises(method, args, path):
     ep = _endpoint({"error": "x"})
     with pytest.raises(UnexpectedReplyError) as info:
         getattr(ep, method)(*args)
+    assert not isinstance(info.value, EmptyLastReplyError)
     assert "got dict" in str(info.value)
     assert "unknown or empty key" not in str(info.value)
 
 
 def test_funding_candle_without_selector_names_the_path():
     ep = _endpoint(None)
-    with pytest.raises(UnexpectedReplyError, match="trade:1D:fUSD/last"):
+    with pytest.raises(EmptyLastReplyError, match="trade:1D:fUSD/last"):
         ep.get_candles_last("fUSD", tf="1D")
 
 
