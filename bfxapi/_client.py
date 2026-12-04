@@ -36,6 +36,7 @@ class Client:
         dms: int | None = None,
         nonce_provider: Callable[[], int] | None = None,
         refused_writes: RefusedWrites = DEFAULT_REFUSED_WRITES,
+        packet_watchdog_delay: float | None = None,
     ) -> None:
         """
         Args:
@@ -73,6 +74,13 @@ class Client:
                 apart. ``"return"``: every write returns its reply (the
                 Notification, or the raw reply for the ``ext/*`` writes),
                 as before. The WebSocket is not affected.
+            packet_watchdog_delay: Seconds without a single WebSocket frame
+                (heartbeats included) after which the connection is treated
+                as lost and reconnected exactly like a dropped socket. None
+                (the default) turns the watchdog off. See
+                `BfxWebSocketClient` for what is watched; 60 or more is
+                recommended (Bitfinex heartbeats every ~15 s), and below 30
+                a WARNING is logged.
         """
         if nonce_provider is not None and not callable(nonce_provider):
             raise TypeError(
@@ -133,4 +141,5 @@ class Client:
             lossless_financial_decode=lossless_financial_decode,
             decimal_mode=scoped_decimal_mode,
             nonce_provider=nonce_provider,
+            packet_watchdog_delay=packet_watchdog_delay,
         )

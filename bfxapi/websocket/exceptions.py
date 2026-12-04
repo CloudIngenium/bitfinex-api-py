@@ -1,7 +1,30 @@
 from typing import Any
 
+from websockets.exceptions import ConnectionClosedError
+
 from bfxapi.exceptions import BfxBaseException
 from bfxapi.rest.exceptions import NetworkError, RefusedWriteError
+
+
+class PacketWatchdogTimeout(ConnectionClosedError):
+    """No frame of any kind (heartbeats included) arrived on a watched
+    connection for `delay` seconds (``packet_watchdog_delay``).
+
+    A `websockets.exceptions.ConnectionClosedError` with no close frame
+    received or sent: the client takes exactly the path a dropped socket
+    takes (the reconnect, its backoff, confirmed writes failing as
+    outcome-unknown). It never reaches the owner by itself.
+    """
+
+    def __init__(self, delay: float) -> None:
+        super().__init__(rcvd=None, sent=None)
+        self.delay = delay
+
+    def __str__(self) -> str:
+        return (
+            f"no frame received for {self.delay:g}s (packet watchdog): "
+            "the connection is treated as lost"
+        )
 
 
 class ConnectionNotOpen(BfxBaseException):
@@ -42,6 +65,39 @@ class UnknownEventError(BfxBaseException):
 
 class UnknownSubscriptionError(BfxBaseException):
     pass
+
+
+class SubscriptionRejectedError(BfxBaseException):
+    """Bitfinex answered a subscribe with ``{"event": "error", ...}``.
+
+    Delivered on the ``error`` event, never raised: the subscription is
+    dropped (it is no longer pending, and a reconnect does not resend it).
+
+    Attributes:
+        sub_id: The rejected subscription's ``sub_id``.
+        channel: The channel it asked for (``"ticker"``, ``"book"``...).
+        code: Bitfinex's error code (e.g. 10300), or None.
+        msg: Bitfinex's error message, or None.
+        raw: The decoded error frame.
+    """
+
+    def __init__(
+        self,
+        sub_id: str,
+        channel: str | None,
+        code: int | None,
+        msg: str | None,
+        raw: Any = None,
+    ) -> None:
+        super().__init__(
+            f"Bitfinex rejected subscription {sub_id!r} to channel "
+            f"{channel!r} (code {code}: {msg})."
+        )
+        self.sub_id = sub_id
+        self.channel = channel
+        self.code = code
+        self.msg = msg
+        self.raw = raw
 
 
 class WebSocketRefusedWriteError(RefusedWriteError):

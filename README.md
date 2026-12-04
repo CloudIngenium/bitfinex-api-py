@@ -251,6 +251,10 @@ def on_subscribed(subscription: subscriptions.Subscription):
         print(f"{subscription['symbol']}: {subscription['sub_id']}") # tBTCUSD: f2757df2-7e11-4244-9bb7-a53b7343bef8
 ```
 
+### Refused subscriptions
+
+Bitfinex refuses a subscribe it cannot serve (an unknown symbol, code `10300`; a duplicate, code `10301`) with an `error` frame that echoes the `subId` ([captured 2026-12-04](docs/evidence/ws-subscribe-error-2026-12-04.json)). The client drops that subscription, logs it at ERROR and emits a `SubscriptionRejectedError` (with `sub_id`, `channel`, `code` and `msg`) on the `error` event; the client's default `error` listener also logs it at CRITICAL. A refused subscription is never resent on a reconnect. After a refusal its `sub_id` is no longer known: `unsubscribe` and `resubscribe` raise `UnknownSubscriptionError`, and the id can be reused. This applies whether or not the packet watchdog is on.
+
 ### Unsubscribing from a public channel
 
 It is possible to unsubscribe from a public channel at any time. \
@@ -300,6 +304,21 @@ Heartbeats never reach the other events, and registering no listener changes not
 def on_heartbeat(sub: subscriptions.Subscription | None):
     print("account channel alive" if sub is None else f"{sub['sub_id']} alive")
 ```
+
+### Packet watchdog: reconnecting a silent connection
+
+A dead TCP flow or a half-open socket is already handled without it: the client and every bucket call `websockets.asyncio.client.connect()` with its defaults, so websockets' keepalive (`ping_interval=20`, `ping_timeout=20` in websockets 17.x) turns a peer that stops answering pings into a dropped connection, and a reconnect, within about 40 s. \
+The watchdog covers the narrower case keepalive cannot see: an application-level stall, where TCP and the WebSocket pings still work but Bitfinex stops sending data and heartbeats. \
+`packet_watchdog_delay` (seconds, on `Client` or `BfxWebSocketClient`; `None`, the default, turns it off) treats a connection that delivered **no frame of any kind, heartbeats included**, for that long as lost:
+```python
+bfx = Client(api_key=API_KEY, api_secret=API_SECRET, packet_watchdog_delay=60)
+```
+- **What is watched:** the client's own socket when the client has credentials (the account channel heartbeats), and every subscription bucket socket that holds at least one subscription. An unauthenticated client's own socket carries no traffic once it has said hello, so it is not watched.
+- **What happens when it fires:** a WARNING names the delay, the socket's TCP connection is dropped at once, and the client takes the path a dropped socket takes: the same reconnect and backoff, `open` and `authenticated` again (no `disconnected`), every snapshot re-sent, and every `confirm=True` write still waiting fails with `WriteOutcomeUnknownError` (`reason="connection_closed"`), never resent. A silent bucket is reconnected by its supervisor and resubscribes. The silence does not count as uptime, so a connection that keeps going silent never resets the backoff.
+- **Choosing the delay:** Bitfinex sends a heartbeat about every 15 s; use 60 s or more. A delay below 30 s (twice the heartbeat) is accepted but logs a WARNING when the client is built, since a healthy connection can then be reconnected between two heartbeats. Zero, a negative number, NaN, infinity or a non-number raises `ValueError`/`TypeError` when the client is built.
+- **Limits:** the watchdog is per connection, not per channel: one channel that goes quiet while another on the same bucket socket keeps talking is not detected (watch the `heartbeat` event for that). Sequence-number auditing (Bitfinex's `SEQ_ALL` flag, `seqAudit` in bitfinex-api-node) is not implemented.
+- **Known unknown:** whether Bitfinex keeps sending heartbeats during a maintenance window (info `20060` to `20061`) is not confirmed. If it does not, a window longer than the delay makes the watchdog reconnect during maintenance.
+- **Refused subscriptions** are dropped, so a bucket that holds only refused subscriptions is not watched (see [Refused subscriptions](#refused-subscriptions)).
 
 ## REST `limit` maxima
 

@@ -6,10 +6,10 @@ import random
 import time
 import traceback
 from asyncio import Task
-from collections.abc import Callable, Coroutine
+from collections.abc import AsyncIterable, Callable, Coroutine
 from datetime import datetime
 from logging import Logger
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict, cast
 
 import websockets.asyncio.client
 import websockets.frames
@@ -39,6 +39,11 @@ from bfxapi.websocket.exceptions import (
 
 from .bfx_websocket_bucket import BfxWebSocketBucket
 from .bfx_websocket_inputs import BfxWebSocketInputs
+from .packet_watchdog import (
+    WatchedFrames,
+    abort_transport,
+    validate_packet_watchdog_delay,
+)
 from .write_confirmations import Expectation, WriteConfirmations
 
 
@@ -142,7 +147,29 @@ class BfxWebSocketClient(Connection):
         lossless_financial_decode: bool = False,
         decimal_mode: bool | None = None,
         nonce_provider: Callable[[], int] | None = None,
+        packet_watchdog_delay: float | None = None,
     ) -> None:
+        """
+        Args:
+            packet_watchdog_delay: Seconds without a single frame
+                (heartbeats included) after which a connection is treated
+                as lost and goes through the reconnect a dropped socket
+                gets. None (the default) turns the watchdog off. Watched:
+                the client's own socket when it has credentials (the
+                account channel's heartbeat keeps it talking) and every
+                subscription bucket that holds a subscription. Bitfinex
+                sends a heartbeat about every 15 s, so keep it well above
+                that: 60 or more is recommended, and below 30 a WARNING is
+                logged. websockets' own keepalive already drops a dead TCP
+                connection within ~40 s; this catches a connection that
+                still answers pings but stopped delivering data. Raises
+                TypeError or ValueError unless it is None or a positive,
+                finite number.
+        """
+        self.__packet_watchdog_delay = validate_packet_watchdog_delay(
+            packet_watchdog_delay, logger
+        )
+
         super().__init__(host)
         # None: the process-wide generator the REST middleware shares.
         self.__nonce_provider = nonce_provider
@@ -181,6 +208,11 @@ class BfxWebSocketClient(Connection):
         # `_clock()` reading when the current socket opened: only a socket
         # that stayed up resets the reconnect backoff.
         self.__connected_at: float | None = None
+
+        # Seconds at the end of the current socket's life that were silence
+        # (set when the packet watchdog fires): they are not uptime, so a
+        # connection that only stayed "up" frozen never resets the backoff.
+        self.__silent_for = 0.0
 
         self.__event_emitter = BfxEventEmitter(loop=None)
 
@@ -410,7 +442,8 @@ class BfxWebSocketClient(Connection):
         # flapping, not a recovery: keep backing off from where it was.
         if (
             self.__connected_at is not None
-            and _clock() - self.__connected_at >= _STABLE_CONNECTION_TIME
+            and _clock() - self.__connected_at - self.__silent_for
+            >= _STABLE_CONNECTION_TIME
         ):
             delay.reset()
 
@@ -633,6 +666,8 @@ class BfxWebSocketClient(Connection):
 
             self.__connected_at = _clock()
 
+            self.__silent_for = 0.0
+
             if self.__closing:
                 # close() arrived during the handshake.
                 return await websocket.close(*self.__close_frame)
@@ -666,7 +701,7 @@ class BfxWebSocketClient(Connection):
 
                 await self._websocket.send(authentication)
 
-            async for _message in self._websocket:
+            async for _message in self.__frames(websocket):
                 message = json.loads(_message, **self.__decode_options)
 
                 if isinstance(message, dict):
@@ -725,12 +760,40 @@ class BfxWebSocketClient(Connection):
 
                         self.__handler.handle(message[1], message[2])
 
+    def __frames(self, websocket: Any) -> AsyncIterable[Any]:
+        """The socket's frames, watched when the packet watchdog is on.
+
+        Only a client with credentials is watched: Bitfinex sends nothing
+        on an unauthenticated socket once it said hello (public channels
+        live on the buckets), so silence there is normal.
+        """
+        if self.__packet_watchdog_delay is None or not self.__credentials:
+            return cast(AsyncIterable[Any], websocket)
+
+        return WatchedFrames(
+            websocket,
+            self.__packet_watchdog_delay,
+            armed=lambda: not self.__closing,
+            on_silence=self.__on_silence,
+            abort=lambda: abort_transport(websocket, self.__logger),
+        )
+
+    def __on_silence(self, delay: float) -> None:
+        self.__silent_for = delay
+
+        self.__logger.warning(
+            f"No frame received for {delay:g}s (packet_watchdog_delay): "
+            "treating the connection as lost."
+        )
+
     async def __new_bucket(self, timeout: float) -> BfxWebSocketBucket:
         bucket = BfxWebSocketBucket(
             self._host,
             self.__event_emitter,
             lossless_financial_decode=self.__lossless_financial_decode,
             decimal_mode=self.__decimal_mode,
+            packet_watchdog_delay=self.__packet_watchdog_delay,
+            logger=self.__logger,
         )
 
         self.__buckets[bucket] = asyncio.create_task(self.__supervise(bucket))
