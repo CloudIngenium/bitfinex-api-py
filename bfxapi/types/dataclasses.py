@@ -337,9 +337,11 @@ class Position(_Type):
     #: None until recalculated (see the class docstring).
     leverage: float | None
     position_id: int
-    #: None on a ``ps`` snapshot row (the docs' own ``ps``/``pu`` examples).
+    #: None on WS rows (the docs' ``ps`` and ``pu`` examples); REST
+    #: ``auth/r/positions`` sends it.
     mts_create: int | None
-    #: None on a ``ps`` snapshot row (the docs' own ``ps``/``pu`` examples).
+    #: None on WS rows (the docs' ``ps`` and ``pu`` examples); REST
+    #: ``auth/r/positions`` sends it.
     mts_update: int | None
     type: int
     collateral: float
@@ -672,7 +674,8 @@ class PositionAudit(_Type):
     position_id: int
     mts_create: int
     mts_update: int
-    #: None in the docs' rest-auth-positions-audit example.
+    #: None MEANS A MARGIN POSITION here, not "unknown" (rest-auth-positions-
+    #: audit: 'null' = Margin, 1 = Derivatives); Position/PositionClaim use 0.
     type: int | None
     collateral: float
     #: None in the docs' rest-auth-positions-audit example.

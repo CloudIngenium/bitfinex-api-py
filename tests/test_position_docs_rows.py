@@ -8,6 +8,8 @@ tests pin that, in every decoding mode, so the annotations stay honest.
 """
 
 import json
+from decimal import Decimal
+from inspect import get_annotations
 from typing import Any
 from unittest.mock import patch
 
@@ -102,3 +104,35 @@ def test_rest_claim_keeps_null_min_collateral_and_string_meta(mode):
     assert claim.collateral == 0
     assert claim.meta == _CLAIM_META
     assert claim.pos_type == 0
+
+
+@pytest.mark.parametrize("mode", list(_MODES))
+def test_rest_claim_collateral_is_a_number_not_a_string(mode):
+    client = Client("k", "s", **_MODES[mode])
+    # COLLATERAL is the `0` right before MIN_COLLATERAL (null) and META.
+    body = _CLAIM.replace(',0,null,"{', ',0.5,null,"{', 1)
+    assert body != _CLAIM
+    with patch("requests.post", return_value=_response(body)):
+        claim = client.rest.auth.claim_position(142031891).data
+    assert not isinstance(claim.collateral, str)
+    assert isinstance(claim.collateral, (float, Decimal))
+    assert claim.collateral == Decimal("0.5")
+
+
+# The annotations are the change: nothing in the parser reads them, so pin
+# them directly or a revert goes unnoticed.
+@pytest.mark.parametrize(
+    ("klass", "field", "annotation"),
+    [
+        (Position, "mts_create", int | None),
+        (Position, "mts_update", int | None),
+        (Position, "collateral_min", float | None),
+        (PositionAudit, "type", int | None),
+        (PositionAudit, "collateral_min", float | None),
+        (PositionClaim, "collateral", float),
+        (PositionClaim, "min_collateral", float | None),
+        (PositionClaim, "meta", dict[str, Any] | str),
+    ],
+)
+def test_annotation_matches_the_docs(klass, field, annotation):
+    assert get_annotations(klass)[field] == annotation
