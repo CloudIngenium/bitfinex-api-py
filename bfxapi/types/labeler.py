@@ -107,6 +107,11 @@ MONETARY_FIELDS: frozenset[str] = frozenset(
         "sum_selling_amount",
         "buying_weighted_price",
         "selling_weighted_price",
+        # Candle OHLC and liquidation prices: Decimal beside high/low and
+        # base_price, so arithmetic between them never mixes float/Decimal.
+        "open",
+        "close",
+        "liquidation_price",
     }
 )
 

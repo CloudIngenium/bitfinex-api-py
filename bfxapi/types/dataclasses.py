@@ -134,10 +134,11 @@ class Statistic(_Type):
 @dataclass
 class Candle(_Type):
     mts: int
-    open: int
-    close: int
-    high: int
-    low: int
+    # Prices: float per the docs (rest-public-candles), Decimal in decimal mode.
+    open: float
+    close: float
+    high: float
+    low: float
     volume: float
 
 
