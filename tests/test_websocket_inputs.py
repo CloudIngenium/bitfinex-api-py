@@ -180,7 +180,7 @@ class TestFunding:
     async def test_submit_funding_offer_with_flags(self):
         inputs, handler = _make_inputs()
         await inputs.submit_funding_offer(
-            "LIMIT", "fUSD", "1000", "0.0002", 2, flags=32768
+            "LIMIT", "fUSD", "1000", "0.0002", 2, flags=64
         )
         handler.assert_awaited_once_with(
             "fon",
@@ -190,7 +190,7 @@ class TestFunding:
                 "amount": "1000",
                 "rate": "0.0002",
                 "period": 2,
-                "flags": 32768,
+                "flags": 64,
             },
         )
 

@@ -2,9 +2,14 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
+from bfxapi._utils.funding_offer import check_funding_offer
 from bfxapi._utils.order_multi import OrderMultiOp, order_multi_ops
 
 _Handler = Callable[[str, Any], Awaitable[None]]
+
+# "Websocket server allows up to 30 calculations per batch"
+# (ws-auth-input-calc).
+CALC_MAX_REQUESTS = 30
 
 
 class BfxWebSocketInputs:
@@ -136,6 +141,27 @@ class BfxWebSocketInputs:
         *,
         flags: int | None = None,
     ) -> None:
+        """Send a ``fon`` input (ws-auth-input-offer-new).
+
+        Raises FundingOfferParameterError (a RequestParameterError and a
+        ValueError) and sends nothing when ``period`` is not an integer from
+        2 to 120, ``amount`` is zero or not a number, a ``LIMIT`` offer's
+        ``rate`` is not above 0, or ``flags`` holds anything but the
+        documented offer flags (Hidden, 64); and NonFiniteNumberError when
+        ``amount`` or ``rate`` is NaN or infinite. An amount with more than
+        8 decimals is sent as given: Bitfinex rounds it to the 8th decimal
+        server-side. See `bfxapi._utils.funding_offer`. Returning means the
+        frame was sent: Bitfinex confirms or refuses the offer in a
+        ``fon-req`` notification.
+        """
+        check_funding_offer(
+            "submit_funding_offer",
+            type=type,
+            amount=amount,
+            rate=rate,
+            period=period,
+            flags=flags,
+        )
         await self.__handle_websocket_input(
             "fon",
             {
@@ -152,6 +178,28 @@ class BfxWebSocketInputs:
         await self.__handle_websocket_input("foc", {"id": id})
 
     async def calc(self, *args: str) -> None:
+        """Send one ``calc`` input asking for each request string in ``args``
+        (``margin_base``, ``margin_sym_<SYMBOL>``, ``funding_sym_<SYMBOL>``,
+        ``position_<SYMBOL>``, ``wallet_<TYPE>_<CURRENCY>``, ``balance``;
+        ws-auth-input-calc).
+
+        Raises ValueError and sends nothing when ``args`` holds more than 30
+        requests: "Websocket server allows up to 30 calculations per
+        batch". Split a larger set across calls.
+
+        Not paced: the doc also says "The Websocket server performs a
+        maximum of 8 calculations per second per client", which it states
+        as the rate the server works through calculations, naming no
+        rejection for going over it; and no input of this client is paced.
+        Expect the ``miu``/``fiu``/
+        ``pu``/``wu``/``bu`` updates of a large batch, or of batches sent in
+        quick succession, to arrive over several seconds.
+        """
+        if len(args) > CALC_MAX_REQUESTS:
+            raise ValueError(
+                f"calc takes at most {CALC_MAX_REQUESTS} requests per "
+                f"message, got {len(args)}"
+            )
         await self.__handle_websocket_input(
             "calc", list(map(lambda arg: [arg], args))
         )
