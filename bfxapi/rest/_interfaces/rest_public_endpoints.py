@@ -7,6 +7,7 @@ from bfxapi.rest._interface import Interface
 from bfxapi.rest._limits import _PACKAGE_DIR, clamp_limit
 from bfxapi.rest.exceptions import (
     EmptyLastReplyError,
+    IgnoredLastParamWarning,
     NonFiniteNumberError,
     UnexpectedReplyError,
 )
@@ -129,13 +130,18 @@ def _warn_ignored_last_params(method: str, params: dict[str, Any]) -> None:
     """
     given = [name for name, value in params.items() if value is not None]
     if given:
+        names = (
+            given[0]
+            if len(given) == 1
+            else f"{', '.join(given[:-1])} and {given[-1]}"
+        )
         warnings.warn(
-            f"{method}: {', '.join(given)} "
-            f"{'is' if len(given) == 1 else 'are'} ignored by Bitfinex on "
-            f"/last, which always returns the latest row, and will be "
-            f"removed in a future major version; use "
+            f"{method}: {names} {'is' if len(given) == 1 else 'are'} "
+            f"ignored by Bitfinex on /last (it always returns the latest "
+            f"row); {'this argument' if len(given) == 1 else 'these arguments'}"
+            f" will be removed in a future major version; use "
             f"{method.removesuffix('_last')}_hist for a range",
-            DeprecationWarning,
+            IgnoredLastParamWarning,
             stacklevel=2,
             skip_file_prefixes=(_PACKAGE_DIR,),
         )
@@ -377,6 +383,9 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> Statistic:
+        """Latest statistic row. ``sort``, ``start``, ``end`` and ``limit``
+        are ignored by Bitfinex and deprecated (`IgnoredLastParamWarning`);
+        use :meth:`get_stats_hist` for a range."""
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
         _warn_ignored_last_params("get_stats_last", params)
         params["limit"] = clamp_limit("get_stats_last", limit)
@@ -431,7 +440,9 @@ class RestPublicEndpoints(Interface):
         limit: int | None = None,
     ) -> Candle:
         """Most recent candle. See :meth:`get_candles_hist` for the period
-        selector arguments.
+        selector arguments. ``sort``, ``start``, ``end`` and ``limit`` are
+        ignored by Bitfinex and deprecated (`IgnoredLastParamWarning`); use
+        :meth:`get_candles_hist` for a range.
 
         Raises `EmptyLastReplyError` (a `TypeError` and an
         `UnexpectedReplyError`) when Bitfinex answers ``null``: an unknown
@@ -533,6 +544,10 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> Leaderboard:
+        """Latest leaderboard row. ``sort``, ``start``, ``end`` and
+        ``limit`` are ignored by Bitfinex and deprecated
+        (`IgnoredLastParamWarning`); use :meth:`get_leaderboards_hist` for a
+        range."""
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
         _warn_ignored_last_params("get_leaderboards_last", params)
         params["limit"] = clamp_limit("get_leaderboards_last", limit)

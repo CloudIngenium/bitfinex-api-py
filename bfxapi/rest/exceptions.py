@@ -436,3 +436,12 @@ class LimitClampedWarning(UserWarning):
     Issued once per reader method per process; the message names the docs
     page the maximum comes from. Filter it with the ``warnings`` module.
     """
+
+
+class IgnoredLastParamWarning(DeprecationWarning):
+    """``sort``, ``start``, ``end`` or ``limit`` was passed to a ``*_last``
+    reader. Bitfinex ignores them on ``/last`` (it always returns the latest
+    row); they are still sent, and will be removed in a future major
+    version. Use the matching ``*_hist`` reader for a range. Filter it with
+    the ``warnings`` module.
+    """
