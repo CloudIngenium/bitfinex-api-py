@@ -6,7 +6,12 @@ import random
 import time
 import traceback
 from asyncio import Task
-from collections.abc import AsyncIterable, Callable, Coroutine
+from collections.abc import (
+    AsyncIterable,
+    Callable,
+    Coroutine,
+    Iterable,
+)
 from datetime import datetime
 from logging import Logger
 from typing import Any, NotRequired, TypedDict, cast
@@ -27,6 +32,7 @@ from bfxapi.types.notification import Notification
 from bfxapi.websocket._connection import Connection
 from bfxapi.websocket._event_emitter import BfxEventEmitter, Handler
 from bfxapi.websocket._handlers import AuthEventsHandler
+from bfxapi.websocket.conf_flags import resolve_conf_flags
 from bfxapi.websocket.exceptions import (
     BucketRestartLimitError,
     ConnectionNotOpen,
@@ -150,9 +156,16 @@ class BfxWebSocketClient(Connection):
         nonce_provider: Callable[[], int] | None = None,
         packet_watchdog_delay: float | None = None,
         manage_order_books: bool = False,
+        conf_flags: Iterable[int] | int | None = None,
     ) -> None:
         """
         Args:
+            conf_flags: Extra ``conf`` flags (`WsConfFlag`) sent with the
+                checksum flag, which is always on, in the same ``conf``
+                message of every public connection and reconnection. Only
+                ``TIMESTAMP`` and ``SEQ_ALL`` are accepted: they append
+                elements the handlers ignore. Any other flag raises
+                ValueError. None (the default) sends the checksum alone.
             manage_order_books: Keep a local copy of every trading book
                 subscription (P0-P4 and R0; funding books are not managed,
                 a WARNING says so once per subscription) and check
@@ -188,6 +201,7 @@ class BfxWebSocketClient(Connection):
         self.__lossless_financial_decode = lossless_financial_decode
         self.__decimal_mode = decimal_mode
         self.__manage_order_books = manage_order_books
+        self.__conf_flags = resolve_conf_flags(conf_flags)
         self.__decode_options = financial_decode_options(
             lossless_financial_decode
         )
@@ -807,6 +821,7 @@ class BfxWebSocketClient(Connection):
             decimal_mode=self.__decimal_mode,
             packet_watchdog_delay=self.__packet_watchdog_delay,
             manage_order_books=self.__manage_order_books,
+            conf_flags=self.__conf_flags,
             logger=self.__logger,
         )
 

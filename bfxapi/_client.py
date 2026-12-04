@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 from bfxapi._utils.logging import ColorLogger
@@ -38,6 +38,7 @@ class Client:
         refused_writes: RefusedWrites = DEFAULT_REFUSED_WRITES,
         packet_watchdog_delay: float | None = None,
         manage_order_books: bool = False,
+        conf_flags: Iterable[int] | int | None = None,
     ) -> None:
         """
         Args:
@@ -86,6 +87,9 @@ class Client:
                 check it against Bitfinex's checksums; a mismatch emits
                 ``checksum-mismatch`` (resync with ``wss.resubscribe``).
                 False (the default) changes nothing. See
+                `BfxWebSocketClient`.
+            conf_flags: Extra WebSocket ``conf`` flags (`WsConfFlag`
+                TIMESTAMP, SEQ_ALL); the checksum flag is always on. See
                 `BfxWebSocketClient`.
         """
         if nonce_provider is not None and not callable(nonce_provider):
@@ -149,4 +153,5 @@ class Client:
             nonce_provider=nonce_provider,
             packet_watchdog_delay=packet_watchdog_delay,
             manage_order_books=manage_order_books,
+            conf_flags=conf_flags,
         )
