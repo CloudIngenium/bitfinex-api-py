@@ -7,6 +7,7 @@ from bfxapi.rest._interface import Interface
 from bfxapi.rest._limits import _PACKAGE_DIR, clamp_limit
 from bfxapi.rest.exceptions import (
     EmptyLastReplyError,
+    IgnoredLastParamWarning,
     NonFiniteNumberError,
     UnexpectedReplyError,
 )
@@ -116,6 +117,34 @@ def _last_row(path: str, data: Any) -> list[Any]:
             raw=data,
         )
     return data
+
+
+def _warn_ignored_last_params(method: str, params: dict[str, Any]) -> None:
+    """Warn that ``/last`` ignores the range arguments a caller passed.
+
+    Bitfinex answers ``.../last`` with the latest row whatever ``sort``,
+    ``start``, ``end`` or ``limit`` say (checked 2026-12-04: ``start`` and
+    ``end`` in 2023 still return the current candle). They are still sent,
+    so the request does not change; they will be removed in a future major
+    version. Use the matching ``..._hist`` method for a range.
+    """
+    given = [name for name, value in params.items() if value is not None]
+    if given:
+        names = (
+            given[0]
+            if len(given) == 1
+            else f"{', '.join(given[:-1])} and {given[-1]}"
+        )
+        warnings.warn(
+            f"{method}: {names} {'is' if len(given) == 1 else 'are'} "
+            f"ignored by Bitfinex on /last (it always returns the latest "
+            f"row); {'this argument' if len(given) == 1 else 'these arguments'}"
+            f" will be removed in a future major version; use "
+            f"{method.removesuffix('_last')}_hist for a range",
+            IgnoredLastParamWarning,
+            stacklevel=2,
+            skip_file_prefixes=(_PACKAGE_DIR,),
+        )
 
 
 class RestPublicEndpoints(Interface):
@@ -354,8 +383,12 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> Statistic:
-        limit = clamp_limit("get_stats_last", limit)
+        """Latest statistic row. ``sort``, ``start``, ``end`` and ``limit``
+        are ignored by Bitfinex and deprecated (`IgnoredLastParamWarning`);
+        use :meth:`get_stats_hist` for a range."""
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
+        _warn_ignored_last_params("get_stats_last", params)
+        params["limit"] = clamp_limit("get_stats_last", limit)
         path = f"stats1/{resource}/last"
         data = self._m.get(path, params=params)
         return serializers.Statistic.parse(*_last_row(path, data))
@@ -407,7 +440,9 @@ class RestPublicEndpoints(Interface):
         limit: int | None = None,
     ) -> Candle:
         """Most recent candle. See :meth:`get_candles_hist` for the period
-        selector arguments.
+        selector arguments. ``sort``, ``start``, ``end`` and ``limit`` are
+        ignored by Bitfinex and deprecated (`IgnoredLastParamWarning`); use
+        :meth:`get_candles_hist` for a range.
 
         Raises `EmptyLastReplyError` (a `TypeError` and an
         `UnexpectedReplyError`) when Bitfinex answers ``null``: an unknown
@@ -415,8 +450,9 @@ class RestPublicEndpoints(Interface):
         key = _candle_key(
             tf, symbol, period, aggregation, period_start, period_end
         )
-        limit = clamp_limit("get_candles_last", limit)
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
+        _warn_ignored_last_params("get_candles_last", params)
+        params["limit"] = clamp_limit("get_candles_last", limit)
         path = f"candles/{key}/last"
         data = self._m.get(path, params=params)
         return serializers.Candle.parse(*_last_row(path, data))
@@ -508,8 +544,13 @@ class RestPublicEndpoints(Interface):
         end: str | None = None,
         limit: int | None = None,
     ) -> Leaderboard:
-        limit = clamp_limit("get_leaderboards_last", limit)
+        """Latest leaderboard row. ``sort``, ``start``, ``end`` and
+        ``limit`` are ignored by Bitfinex and deprecated
+        (`IgnoredLastParamWarning`); use :meth:`get_leaderboards_hist` for a
+        range."""
         params = {"sort": sort, "start": start, "end": end, "limit": limit}
+        _warn_ignored_last_params("get_leaderboards_last", params)
+        params["limit"] = clamp_limit("get_leaderboards_last", limit)
         path = f"rankings/{resource}/last"
         data = self._m.get(path, params=params)
         return serializers.Leaderboard.parse(*_last_row(path, data))

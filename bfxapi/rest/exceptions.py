@@ -9,6 +9,12 @@ still an `InvalidResponseError`, and `NonFiniteNumberError` and
 `FundingOfferParameterError` are both a `RequestParameterError` and a
 `ValueError`, and `EmptyLastReplyError` is still a `TypeError`.
 
+One gap: before 6.7.0 a ``/last`` reader answered ``[]`` raised
+`AssertionError` (the row parser found too few fields), and a non-list
+answer whatever unpacking it raised; `EmptyLastReplyError` and
+`UnexpectedReplyError` are neither. Bitfinex answers ``/last`` with
+``null`` (the `TypeError` case above), so ``[]`` is a defensive branch.
+
 The one deliberate exception is `RefusedWriteError`: the same failure (a
 write answered HTTP 200 with an ERROR/FAILURE notification) raised nothing
 before, so raising it is a breaking change. The ``refused_writes`` option of
@@ -429,4 +435,13 @@ class LimitClampedWarning(UserWarning):
 
     Issued once per reader method per process; the message names the docs
     page the maximum comes from. Filter it with the ``warnings`` module.
+    """
+
+
+class IgnoredLastParamWarning(DeprecationWarning):
+    """``sort``, ``start``, ``end`` or ``limit`` was passed to a ``*_last``
+    reader. Bitfinex ignores them on ``/last`` (it always returns the latest
+    row); they are still sent, and will be removed in a future major
+    version. Use the matching ``*_hist`` reader for a range. Filter it with
+    the ``warnings`` module.
     """
