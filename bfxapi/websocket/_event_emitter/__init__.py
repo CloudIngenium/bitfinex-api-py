@@ -1,3 +1,3 @@
-from .bfx_event_emitter import BfxEventEmitter
+from .bfx_event_emitter import BfxEventEmitter, Handler
 
-__all__ = ["BfxEventEmitter"]
+__all__ = ["BfxEventEmitter", "Handler"]

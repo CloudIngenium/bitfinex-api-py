@@ -13,7 +13,6 @@ from typing import Any, NotRequired, TypedDict
 
 import websockets.asyncio.client
 import websockets.frames
-from pyee import Handler
 from websockets.exceptions import (
     ConnectionClosed,
     ConnectionClosedError,
@@ -25,7 +24,7 @@ from bfxapi._utils.financial_json import financial_decode_options
 from bfxapi._utils.json_encoder import JSONEncoder
 from bfxapi.exceptions import InvalidCredentialError
 from bfxapi.websocket._connection import Connection
-from bfxapi.websocket._event_emitter import BfxEventEmitter
+from bfxapi.websocket._event_emitter import BfxEventEmitter, Handler
 from bfxapi.websocket._handlers import AuthEventsHandler
 from bfxapi.websocket.exceptions import (
     BucketRestartLimitError,
@@ -671,6 +670,12 @@ class BfxWebSocketClient(Connection):
                             1012,
                             "Stop/Restart WebSocket Server (please reconnect).",
                         )
+
+                        # Hang up normally first: since websockets 17.2 an
+                        # exception leaving connect() closes with 1011
+                        # (internal error), and a restart the server asked
+                        # for is not one. Idempotent if it is already gone.
+                        await websocket.close()
 
                         raise ConnectionClosedError(rcvd=rcvd, sent=None)
                     elif (

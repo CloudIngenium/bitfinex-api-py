@@ -33,9 +33,13 @@ class _FakeSocket:
         self.sent: list[str] = []
         self.close_code: int | None = None
         self.close_reason: str | None = None
+        self.closed: list[tuple[int, str]] = []
 
     async def send(self, message: str) -> None:
         self.sent.append(message)
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self.closed.append((code, reason))
 
     def __aiter__(self) -> "_FakeSocket":
         self._iter = iter(self._frames)
@@ -83,7 +87,9 @@ class TestServerRestart:
 
     @pytest.mark.asyncio
     async def test_20051_becomes_a_1012_close(self, monkeypatch):
-        client, _ = _client(monkeypatch, [{"event": "info", "code": 20051}])
+        client, socket = _client(
+            monkeypatch, [{"event": "info", "code": 20051}]
+        )
 
         with pytest.raises(ConnectionClosedError) as caught:
             await _connect(client)
@@ -92,6 +98,9 @@ class TestServerRestart:
             "a restart notice that is not translated to 1012 leaves the client "
             "offline across every scheduled Bitfinex restart"
         )
+        # A normal close, not the 1011 websockets 17.2+ sends for an
+        # exception leaving connect() (test_websocket_dependency_contract).
+        assert socket.closed == [(1000, "")]
 
     @pytest.mark.asyncio
     async def test_other_info_codes_are_ignored(self, monkeypatch):
