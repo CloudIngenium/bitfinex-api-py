@@ -19,6 +19,7 @@ from pyee import EventEmitter
 
 from bfxapi import Client
 from bfxapi.types import Position, PositionAudit, PositionClaim
+from bfxapi.types.notification import Notification
 from bfxapi.websocket._handlers.auth_events_handler import AuthEventsHandler
 
 _META = '{"reason":"TRADE","order_id":1,"liq_stage":null}'
@@ -136,3 +137,17 @@ def test_rest_claim_collateral_is_a_number_not_a_string(mode):
 )
 def test_annotation_matches_the_docs(klass, field, annotation):
     assert get_annotations(klass)[field] == annotation
+
+
+@pytest.mark.parametrize("mode", list(_MODES))
+def test_rest_claim_notification_text_null_is_none(mode):
+    # G52: the claim example sends TEXT `null` on SUCCESS.
+    client = Client("k", "s", **_MODES[mode])
+    with patch("requests.post", return_value=_response(_CLAIM)):
+        notification = client.rest.auth.claim_position(142031891)
+    assert notification.status == "SUCCESS"
+    assert notification.text is None
+
+
+def test_notification_text_annotation_is_optional():
+    assert get_annotations(Notification)["text"] == str | None

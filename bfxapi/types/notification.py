@@ -14,7 +14,9 @@ class Notification(_Type, Generic[T]):
     data: T
     code: int | None
     status: str
-    text: str
+    #: None when Bitfinex sends no text, as on many SUCCESS notifications
+    #: (docs: rest-auth-position-claim example, TEXT ``null``).
+    text: str | None
 
 
 class _Notification(_Serializer[Notification[T]], Generic[T]):
