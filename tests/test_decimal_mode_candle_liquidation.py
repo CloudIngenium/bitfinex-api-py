@@ -17,7 +17,8 @@ from bfxapi.types.labeler import decimal_mode_scope
 # Docs example row (rest-public-candles): MTS, OPEN, CLOSE, HIGH, LOW, VOLUME.
 CANDLE_ROW = [1678465320000, 20097, 20094, 20097, 20094, 0.07870586]
 
-# Docs example row (rest-public-liquidations), with the leading "pos" slot.
+# Illustrative row in the rest-public-liquidations layout (leading "pos"
+# slot; the docs call the last field PRICE_ACQUIRED), not the docs example.
 LIQUIDATION_ROW = [
     "pos",
     145400868,
