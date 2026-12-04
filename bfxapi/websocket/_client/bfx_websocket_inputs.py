@@ -145,13 +145,14 @@ class BfxWebSocketInputs:
 
         Raises FundingOfferParameterError (a RequestParameterError and a
         ValueError) and sends nothing when ``period`` is not an integer from
-        2 to 120, ``amount`` is zero or has more than 8 decimal places, a
-        ``LIMIT`` offer's ``rate`` is not above 0, or ``flags`` holds
-        anything but the documented offer flags (Hidden, 64); and
-        NonFiniteNumberError when ``amount`` or ``rate`` is NaN or infinite.
-        See `bfxapi._utils.funding_offer`. Returning means the frame was
-        sent: Bitfinex confirms or refuses the offer in a ``fon-req``
-        notification.
+        2 to 120, ``amount`` is zero or not a number, a ``LIMIT`` offer's
+        ``rate`` is not above 0, or ``flags`` holds anything but the
+        documented offer flags (Hidden, 64); and NonFiniteNumberError when
+        ``amount`` or ``rate`` is NaN or infinite. An amount with more than
+        8 decimals is sent as given: Bitfinex rounds it to the 8th decimal
+        server-side. See `bfxapi._utils.funding_offer`. Returning means the
+        frame was sent: Bitfinex confirms or refuses the offer in a
+        ``fon-req`` notification.
         """
         check_funding_offer(
             "submit_funding_offer",

@@ -122,30 +122,36 @@ class TestAmount:
             "-0.00000001",
             "123.12345678",
             "-123.12345678",
-            "1.100000000",  # trailing zeros are not precision
+            "1.100000000",
             "1E+3",
             Decimal("1E-8"),
             1e-08,
             0.1,
             50,
-        ],
-    )
-    async def test_accepts_up_to_8_decimals(self, amount: Any) -> None:
-        await _assert_accepted(amount=amount)
-
-    @pytest.mark.parametrize(
-        "amount",
-        [
+            # Past 8 decimals Bitfinex rounds server-side (introduction,
+            # Amount Precision), so these are not refused locally.
             "0.000000001",
             "-0.000000001",
-            "123.123456789",
+            "1222.2148312188",
             Decimal("1E-9"),
             1e-09,
             0.123456789,
         ],
     )
-    async def test_refuses_more_than_8_decimals(self, amount: Any) -> None:
-        await _assert_refused("amount", amount=amount)
+    async def test_accepts_any_finite_non_zero_amount(
+        self, amount: Any
+    ) -> None:
+        await _assert_accepted(amount=amount)
+
+    async def test_more_than_8_decimals_goes_out_unchanged(self) -> None:
+        """A 10-dp amount is neither refused nor rounded: Bitfinex rounds
+        it to the 8th decimal server-side."""
+        amount = "1222.2148312188"
+        m = _rest_submit(amount=amount)
+        assert m.post.call_args.kwargs["body"]["amount"] is amount
+        handler = await _ws_submit(amount=amount)
+        assert handler.await_args is not None
+        assert handler.await_args.args[1]["amount"] is amount
 
     @pytest.mark.parametrize("amount", ["0", "0.000000000", 0, Decimal("-0")])
     async def test_refuses_zero(self, amount: Any) -> None:

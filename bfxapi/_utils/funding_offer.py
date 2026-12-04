@@ -8,8 +8,12 @@ CloudIngenium/bitfinex-api-node (WSv2 ``submitFundingOffer``):
 
 - ``period``: an integer from 2 to 120 ("Minimum 2 days. Maximum 120
   days."; REST types it int32).
-- ``amount``: a finite, non-zero decimal with at most 8 decimal places
-  (Bitfinex's amount precision; positive offers, negative bids).
+- ``amount``: a finite, non-zero decimal (positive offers, negative bids).
+  Its decimal places are not checked: "The amount field allows up to 8
+  decimals. Anything exceeding this will be rounded to the 8th decimal."
+  (https://docs.bitfinex.com/docs/introduction, Amount Precision), so
+  Bitfinex rounds a longer amount server-side. This client neither refuses
+  nor rounds it (bitfinex-api-node's ``fon`` refuses it; the doc wins).
 - ``rate``: a finite decimal; for ``LIMIT`` offers greater than 0. FRRDELTA
   rates are offsets (FRRDELTAFIX may be negative, FRRDELTAVAR 0 is a plain
   FRR offer), so only their finiteness is checked.
@@ -31,9 +35,6 @@ from bfxapi.rest.exceptions import (
 
 FUNDING_OFFER_MIN_PERIOD = 2
 FUNDING_OFFER_MAX_PERIOD = 120
-
-# Bitfinex's amount precision.
-FUNDING_OFFER_AMOUNT_DECIMALS = 8
 
 # "Offer Flags" on https://docs.bitfinex.com/docs/flag-values.
 FUNDING_OFFER_FLAG_HIDDEN = 64
@@ -70,11 +71,6 @@ def _to_decimal(method: str, field: str, value: Any) -> Decimal:
     return number
 
 
-def _decimal_places(number: Decimal) -> int:
-    # Finite after _to_decimal, so the exponent is an int, never "n"/"F".
-    return max(0, -int(number.normalize().as_tuple().exponent))
-
-
 def check_funding_offer(
     method: str,
     *,
@@ -108,14 +104,6 @@ def check_funding_offer(
         raise FundingOfferParameterError(
             f"{method}: amount must be non-zero (positive offers, negative "
             f"bids), got {amount!r}",
-            field="amount",
-            value=amount,
-        )
-    if _decimal_places(amount_number) > FUNDING_OFFER_AMOUNT_DECIMALS:
-        raise FundingOfferParameterError(
-            f"{method}: amount must have at most "
-            f"{FUNDING_OFFER_AMOUNT_DECIMALS} decimal places (Bitfinex "
-            f"amount precision), got {amount!r}",
             field="amount",
             value=amount,
         )

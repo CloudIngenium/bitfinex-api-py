@@ -878,10 +878,12 @@ class RestAuthEndpoints(Interface):
         Raises:
             FundingOfferParameterError: (a RequestParameterError and a
                 ValueError) ``period`` is not an integer from 2 to 120,
-                ``amount`` is zero or has more than 8 decimal places, a
-                ``LIMIT`` offer's ``rate`` is not above 0, or ``flags``
-                holds anything but the documented offer flags (Hidden, 64).
-                Nothing is signed or sent. See `bfxapi._utils.funding_offer`.
+                ``amount`` is zero or not a number, a ``LIMIT`` offer's
+                ``rate`` is not above 0, or ``flags`` holds anything but the
+                documented offer flags (Hidden, 64). Nothing is signed or
+                sent. An amount with more than 8 decimals is sent as given:
+                Bitfinex rounds it to the 8th decimal server-side. See
+                `bfxapi._utils.funding_offer`.
             NonFiniteNumberError: ``amount`` or ``rate`` is NaN or
                 infinite; nothing is signed or sent.
         """

@@ -89,8 +89,8 @@ class FundingOfferParameterError(RequestParameterError, ValueError):
     ``submit_funding_offer`` input before the request is signed or the
     frame is sent, so nothing reached Bitfinex: it is never `retryable` and
     its outcome is never unknown. The rules (period an integer from 2 to
-    120, amount non-zero with at most 8 decimal places, a LIMIT rate above
-    0, flags only the documented offer flags) live in
+    120, a finite non-zero amount, a LIMIT rate above 0, flags only the
+    documented offer flags) live in
     `bfxapi._utils.funding_offer`.
 
     Two bases, like `NonFiniteNumberError`: a `RequestParameterError`, what
