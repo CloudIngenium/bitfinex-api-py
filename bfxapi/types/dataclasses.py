@@ -283,7 +283,8 @@ class BalanceAvailable(_Type):
 @dataclass
 class Order(_Type):
     id: int
-    gid: int
+    #: None outside a group (rest-auth-retrieve-orders example, [1]).
+    gid: int | None
     cid: int
     symbol: str
     mts_create: int
@@ -291,8 +292,12 @@ class Order(_Type):
     amount: float
     amount_orig: float
     order_type: str
-    type_prev: str
-    mts_tif: int
+    #: None until the order type changes (rest-auth-retrieve-orders and
+    #: rest-auth-orders-history examples, [9]).
+    type_prev: str | None
+    #: None without a TIF (rest-auth-retrieve-orders and
+    #: rest-auth-orders-history examples, [10]).
+    mts_tif: int | None
     flags: int
     order_status: str
     price: float
@@ -301,9 +306,13 @@ class Order(_Type):
     price_aux_limit: float
     notify: int
     hidden: int
-    placed_id: int
+    #: None unless another order (OCO) placed it (rest-auth-retrieve-orders
+    #: and rest-auth-orders-history examples, [25]).
+    placed_id: int | None
     routing: str
-    meta: dict[str, Any]
+    #: None when there is no meta (rest-auth-retrieve-orders and
+    #: rest-auth-orders-history examples, [31]).
+    meta: dict[str, Any] | None
 
 
 @dataclass
@@ -412,14 +421,18 @@ class FundingOffer(_Type):
     mts_update: int
     amount: float
     amount_orig: float
-    offer_type: str
-    flags: int
+    #: None on history rows (rest-auth-funding-offers-hist example, [6]).
+    offer_type: str | None
+    #: None on history rows (rest-auth-funding-offers-hist example, [9]).
+    flags: int | None
     offer_status: str
     rate: float
     period: int
     notify: int
-    hidden: int
-    renew: int
+    #: None on active rows (rest-auth-funding-offers example, [17]).
+    hidden: int | None
+    #: None on history rows (rest-auth-funding-offers-hist example, [19]).
+    renew: int | None
 
 
 @dataclass
@@ -430,15 +443,18 @@ class FundingCredit(_Type):
     mts_create: int
     mts_update: int
     amount: float
-    flags: int
+    #: None in the rest-auth-funding-credits and -credits-hist examples, [6].
+    flags: int | None
     status: str
     rate_type: str
     rate: float
     period: int
     mts_opening: int
     mts_last_payout: int
-    notify: int
-    hidden: int
+    #: None on history rows (rest-auth-funding-credits-hist example, [15]).
+    notify: int | None
+    #: None on active rows (rest-auth-funding-credits example, [16]).
+    hidden: int | None
     renew: int
     no_close: int
     position_pair: str
@@ -452,15 +468,19 @@ class FundingLoan(_Type):
     mts_create: int
     mts_update: int
     amount: float
-    flags: int
+    #: None in the rest-auth-funding-loans and -loans-hist examples, [6].
+    flags: int | None
     status: str
-    rate_type: str
+    #: None on history rows (rest-auth-funding-loans-hist example, [8]).
+    rate_type: str | None
     rate: float
     period: int
     mts_opening: int
     mts_last_payout: int
-    notify: int
-    hidden: int
+    #: None on history rows (rest-auth-funding-loans-hist example, [15]).
+    notify: int | None
+    #: None on active rows (rest-auth-funding-loans example, [16]).
+    hidden: int | None
     renew: int
     no_close: int
 
@@ -488,9 +508,14 @@ class Wallet(_Type):
     currency: str
     balance: float
     unsettled_interest: float
-    available_balance: float
-    last_change: str
-    trade_details: dict[str, Any]
+    #: None until Bitfinex calculates it (ws-auth-wallets: "Float / Null";
+    #: null in its `ws` and `wu` examples, [4]).
+    available_balance: float | None
+    #: None on a `ws` snapshot row (ws-auth-wallets example, [5]).
+    last_change: str | None
+    #: None when there is no metadata (rest-auth-wallets: "Optional object";
+    #: ws-auth-wallets: "can be null", null in its `ws` example, [6]).
+    trade_details: dict[str, Any] | None
 
 
 @dataclass
@@ -540,7 +565,8 @@ class Movement(_Type):
     fees: float
     destination_address: str
     transaction_id: str
-    withdraw_transaction_note: str
+    #: None on deposits (rest-auth-movements deposit example, [21]).
+    withdraw_transaction_note: str | None
     # Index 17 on the wire (PAYMENT_ID, when relevant). Last here, with a
     # default, so positional construction keeps working.
     payment_id: str | None = None
