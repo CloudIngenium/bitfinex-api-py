@@ -9,6 +9,12 @@ still an `InvalidResponseError`, and `NonFiniteNumberError` and
 `FundingOfferParameterError` are both a `RequestParameterError` and a
 `ValueError`, and `EmptyLastReplyError` is still a `TypeError`.
 
+One gap: before 6.7.0 a ``/last`` reader answered ``[]`` raised
+`AssertionError` (the row parser found too few fields), and a non-list
+answer whatever unpacking it raised; `EmptyLastReplyError` and
+`UnexpectedReplyError` are neither. Bitfinex answers ``/last`` with
+``null`` (the `TypeError` case above), so ``[]`` is a defensive branch.
+
 The one deliberate exception is `RefusedWriteError`: the same failure (a
 write answered HTTP 200 with an ERROR/FAILURE notification) raised nothing
 before, so raising it is a breaking change. The ``refused_writes`` option of
