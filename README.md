@@ -386,7 +386,8 @@ Check `amount` (what the book can fill, which can be less than asked) before usi
 
 `bfx.rest.public.get_vasps()` (public `GET /v2/ext/vasps`) lists the virtual asset service providers Bitfinex knows, as `Vasp(id, name)`. \
 `id` is the provider's DID: pass it as `vasp_did`, and `name` as `vasp_name`, to `bfx.rest.auth.submit_wallet_withdrawal`. \
-A reply that is not a list of objects with string `id` and `name` raises `ValueError`.
+A row without a string `id` and `name` is skipped with a `UserWarning`, so the list can miss a provider. \
+A reply that is not a list, or a non-empty list in which no row is valid, raises `UnexpectedReplyError` (a `ValueError`); its `raw` holds the reply.
 
 ```python
 vasp = next(v for v in bfx.rest.public.get_vasps() if v.name == "Kraken")
